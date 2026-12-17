@@ -17,7 +17,6 @@
   const SPEED_START = 22;
   const SPEED_END = 150;
   const SPEED_COUNTDOWN = 16;
-  const CODE = "MISTY";
   const CROSS_AT = [1.2, 2.7, 4.2, 5.8, 7.4];
   const HOLD_NEED = 0.32;
   const CROSS_WINDOW = 0.55;
@@ -27,8 +26,8 @@
   const intro = document.getElementById("screen-intro");
   const play = document.getElementById("screen-play");
   const end = document.getElementById("screen-end");
-  const btnNormal = document.getElementById("btn-normal");
-  const btnHard = document.getElementById("btn-hard");
+  const btnPlay = document.getElementById("btn-play");
+  const switchPrompt = document.getElementById("switch-prompt");
   const scope = document.getElementById("scope");
   const staticCanvas = document.getElementById("static");
   const statusEl = document.getElementById("play-status");
@@ -37,7 +36,6 @@
   const countdownEl = document.getElementById("countdown");
   const shareBtn = document.getElementById("share");
   const againBtn = document.getElementById("again");
-  const changeLevelBtn = document.getElementById("change-level");
   const toast = document.getElementById("share-toast");
   const codeStrip = document.getElementById("code-strip");
   const codeSlots = [...codeStrip.querySelectorAll(".code-slot")];
@@ -77,19 +75,68 @@
   }
 
   function whisperAt() {
-    if (level === "hard") return HARD_WHISPER_AT;
     const dur = friendBuf ? friendBuf.duration : (normalMsgBuf ? normalMsgBuf.duration : 28.3);
     return FRIEND_AT + dur + NORMAL_KEY_BEAT;
   }
 
   function selectLevelBuffers() {
-    if (level === "hard") {
-      friendBuf = hardFriendBuf;
-      grammyBuf = hardGrammyBuf;
-    } else {
-      friendBuf = normalMsgBuf;
-      grammyBuf = normalKeyBuf;
+    friendBuf = normalMsgBuf;
+    grammyBuf = normalKeyBuf;
+  }
+
+  // ---- per-message configuration (messages.js) ----
+  let msgId = 1;
+  function currentMsgId() {
+    try {
+      if (window.DecipherQuest && DecipherQuest.getCurrentWeek) return DecipherQuest.getCurrentWeek() || 1;
+    } catch (_) {}
+    return 1;
+  }
+  function cfg() {
+    const all = window.DecipherMessages;
+    return all ? all.get(msgId) : { speedStart: 20, speedEnd: 76, erratic: 0, twoLine: false, switches: 0 };
+  }
+  function twoLine() { return !!cfg().twoLine; }
+
+  // Two-line messages: times (seconds into the round) when the lines touch and the voice jumps.
+  let switchAt = [];
+  let voiceLine = "blue";
+  let switchesDone = 0;
+  let switchShownUntil = 0;
+  let switchCount = 0;
+  function planSwitches() {
+    switchAt = [];
+    const c = cfg();
+    if (!c.twoLine || !c.switches) return;
+    const from = Math.max(FRIEND_AT + 3, playDuration * 0.12);
+    const to = playDuration * 0.94;
+    for (let i = 0; i < c.switches; i++) {
+      switchAt.push(from + (to - from) * (i + 0.5) / c.switches);
     }
+  }
+  function haptic() {
+    try {
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (tg && tg.HapticFeedback && tg.platform && tg.platform !== "unknown") {
+        tg.HapticFeedback.impactOccurred("medium");
+        return;
+      }
+    } catch (_) {}
+    try { if (navigator.vibrate) navigator.vibrate(40); } catch (_) {}
+  }
+  function showSwitchPrompt(now) {
+    switchShownUntil = now + 1300;
+    switchCount += 1;
+    if (switchPrompt) {
+      switchPrompt.hidden = false;
+      switchPrompt.style.animation = "none";
+      void switchPrompt.offsetWidth;
+      switchPrompt.style.animation = "";
+    }
+  }
+  function hideSwitchPrompt() {
+    if (switchPrompt) switchPrompt.hidden = true;
+    switchShownUntil = 0;
   }
 
   let raf = 0;
@@ -181,7 +228,16 @@
     show(stub);
   }
 
+  function updateLegend() {
+    msgId = currentMsgId();
+    const single = document.getElementById("legend-single");
+    const two = document.getElementById("legend-two");
+    if (single) single.hidden = twoLine();
+    if (two) two.hidden = !twoLine();
+  }
+
   function openWeek(id) {
+    setTimeout(updateLegend, 0);
     if (window.DecipherQuest) DecipherQuest.setCurrentWeek(id);
     const snap = window.DecipherQuest && DecipherQuest.snapshot();
     const week = snap && snap.weeks.find((w) => w.id === id);
@@ -223,8 +279,8 @@
     if (inCountdown(now)) return SPEED_COUNTDOWN;
     const p = roundProgress(now);
     const eased = p * p * (0.35 + 0.65 * p);
-    const top = level === "hard" ? SPEED_END + 18 : SPEED_END;
-    return SPEED_START + (top - SPEED_START) * eased;
+    const c = cfg();
+    return c.speedStart + (c.speedEnd - c.speedStart) * eased;
   }
 
   function paceXFor(elapsed, w) {
@@ -259,55 +315,45 @@
     return lineClose * (0.4 + 0.6 * paceClose);
   }
 
-  function crossingState(elapsed) {
-    let close = 0;
-    let side = 1;
-    for (let i = 0; i < CROSS_AT.length; i++) {
-      const d = Math.abs(elapsed - CROSS_AT[i]);
-      const c = Math.max(0, 1 - Math.pow(d / 0.55, 4));
-      if (c > close) close = c;
-      if (elapsed >= CROSS_AT[i]) side = (i % 2 === 0) ? -1 : 1;
-    }
-    return { close, side };
+  // Shape of the signal path, in canvas pixels. u = x + scroll. More erratic = more layered,
+  // time-varying movement (extra frequencies, drifting phases), not just bigger curves.
+  function lineShape(u, t, e, ph) {
+    let y = 26 * Math.sin(u / 58 + ph);
+    y += 8 * Math.sin(u / 23 + 0.4 + ph);
+    y += e * 9 * Math.sin(u / 15 + t * (0.6 + 0.8 * e) + ph);
+    y += e * 6 * Math.sin(u / 9.5 - t * (0.9 + e) + 1.7 * ph);
+    y += e * 7 * Math.sin(t * (0.35 + 0.45 * e) + ph) * Math.sin(u / 12 + ph);
+    return y;
+  }
+
+  // Half the gap between blue and gold in two-line messages (canvas px). 0 at each switch.
+  function halfGap(elapsed, h) {
+    if (!twoLine() || !switchAt.length) return 0;
+    const first = switchAt[0];
+    const gapT = switchAt.length > 1 ? switchAt[1] - switchAt[0] : 6;
+    const sepMax = Math.min(h * 0.17, 190);
+    return sepMax * Math.abs(Math.sin(Math.PI * (elapsed - first) / gapT));
   }
 
   function friendY(x, t, w, h) {
-    if (level === "hard") return hardY(x, t, w, h, 1);
-    const mid = h * 0.40;
-    const amp = Math.min(34, h * 0.07);
-    return (
-      mid +
-      amp * Math.sin((x + scrollX) / 56) +
-      amp * 0.28 * Math.sin((x + scrollX) / 20 + 0.4)
-    );
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const e = cfg().erratic;
+    if (!twoLine()) {
+      return h * 0.5 + dpr * lineShape(x + scrollX, t, e, 0);
+    }
+    const elapsed = playElapsed(performance.now());
+    return h * 0.5 + dpr * lineShape(x + scrollX, t, e, 0) - halfGap(elapsed, h);
   }
 
   function grammyY(x, t, w, h) {
-    if (level === "hard") return hardY(x, t, w, h, -1);
-    const mid = h * 0.60;
-    const amp = Math.min(34, h * 0.07);
-    const drift = Math.min(h * 0.18, 78) * Math.sin(t * 0.32);
-    const sx = scrollX * 0.93;
-    return (
-      mid +
-      drift +
-      amp * Math.sin((x + sx) / 61 + 1.15) +
-      amp * 0.3 * Math.sin((x + sx) / 23 + 0.8)
-    );
-  }
-
-  function hardY(x, t, w, h, sign) {
-    const mid = h * 0.50;
-    const amp = Math.min(h * 0.20, 110);
-    const now = performance.now();
-    const elapsed = playElapsed(now);
-    const { close, side } = crossingState(elapsed);
-    const pace = currentPaceX(now, w);
-    const dx = (x - pace) / Math.max(1, w);
-    const slope = amp * 1.55 * dx;
-    const sep = amp * side * (1 - close) + slope * (0.2 + 0.8 * close);
-    const wobble = Math.min(12, h * 0.018) * Math.sin((x + scrollX) / 28 + (sign > 0 ? 0.3 : 1.1));
-    return mid + sign * sep + wobble * (1 - close);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const e = cfg().erratic;
+    if (!twoLine()) {
+      // Not drawn in single-line messages; kept for callers that ask where the key is.
+      return friendY(x, t, w, h);
+    }
+    const elapsed = playElapsed(performance.now());
+    return h * 0.5 + dpr * lineShape(x + scrollX, t, e, 0) + halfGap(elapsed, h);
   }
 
   function closenessFromDist(dist, height, progress) {
@@ -658,9 +704,12 @@
     }
     friend.gain.connect(friendAnalyser);
     grammy.gain.connect(grammyAnalyser);
-    const presenceSource = level === "hard" ? grammy.gain : friend.gain;
-    const plainSource = level === "hard" ? friend.gain : grammy.gain;
-    connectOut(plainSource);
+    // Both the message and the key get the same voice clarity boost.
+    const voiceBus = ctx.createGain();
+    voiceBus.gain.value = 1;
+    friend.gain.connect(voiceBus);
+    grammy.gain.connect(voiceBus);
+    nodes.push(voiceBus);
     try {
       const presence = ctx.createBiquadFilter();
       presence.type = "peaking";
@@ -678,13 +727,13 @@
       comp.ratio.value = 2.4;
       comp.attack.value = 0.008;
       comp.release.value = 0.16;
-      presenceSource.connect(presence);
+      voiceBus.connect(presence);
       presence.connect(air);
       air.connect(comp);
       connectOut(comp);
       nodes.push(presence, air, comp);
     } catch (_) {
-      connectOut(presenceSource);
+      connectOut(voiceBus);
     }
     connectOut(noise.gain);
     nodes.push(friendAnalyser, grammyAnalyser);
@@ -697,7 +746,7 @@
     const friendEnd = friendStart + friendBuf.duration;
     const grammyEnd = grammyStart + grammyBuf.duration;
     const audioEnd = Math.max(friendEnd, grammyEnd) + 0.7;
-    const hardEnd = level === "hard" ? CROSS_AT[CROSS_AT.length - 1] + 1.3 : 0;
+    const hardEnd = 0;
     playDuration = Math.max(audioEnd, hardEnd);
     endAt = playStart + playDuration * 1000;
     friendSum = friendN = grammySum = grammyN = 0;
@@ -712,6 +761,15 @@
     grammyBars.fill(0.12);
   }
 
+  // Voice loudness targets (gain multipliers). The key is levelled to sit just under the message.
+  const MSG_PEAK = 0.9 * Math.pow(10, 5.5 / 20);   // about 1.70, as before
+  const KEY_PEAK = 2.45;                           // key file is about 5.6 dB quieter than the message file
+
+  function voiceCloseness(cf, cg) {
+    if (!twoLine()) return cf;            // single blue line carries everything
+    return voiceLine === "gold" ? cg : cf;
+  }
+
   function setGains(cf, cg, elapsed) {
     if (endingAudio) return;
     const now = audioCtx ? audioCtx.currentTime : 0;
@@ -721,19 +779,11 @@
     };
     const inFriend = elapsed >= FRIEND_AT;
     const inGrammy = elapsed >= whisperAt();
-    if (level === "hard") {
-      set(friendGain, inFriend ? Math.pow(Math.max(0, cf), 0.9) * 0.95 : 0);
-      const grammyPeak = 0.9 * Math.pow(10, 5.5 / 20);
-      set(grammyGain, inGrammy ? Math.pow(Math.max(0, cg), 0.72) * grammyPeak : 0);
-      const best = Math.max(inFriend ? cf : 0, inGrammy ? cg : 0);
-      set(noiseGain, 0.035 + 0.46 * Math.pow(1 - best, 1.15));
-    } else {
-      const msgPeak = 0.9 * Math.pow(10, 5.5 / 20);
-      set(friendGain, inFriend ? Math.pow(Math.max(0, cf), 0.72) * msgPeak : 0);
-      set(grammyGain, inGrammy ? Math.pow(Math.max(0, cg), 0.8) * 0.40 : 0);
-      const duck = Math.max(inFriend ? cf : 0, inGrammy ? cg * 0.4 : 0);
-      set(noiseGain, 0.05 + 0.44 * Math.pow(1 - duck, 1.1));
-    }
+    const c = Math.max(0, voiceCloseness(cf, cg));
+    set(friendGain, inFriend ? Math.pow(c, 0.72) * MSG_PEAK : 0);
+    set(grammyGain, inGrammy ? Math.pow(c, 0.72) * KEY_PEAK : 0);
+    // Static ducks under whichever voice is tuned in, including the key.
+    set(noiseGain, 0.035 + 0.46 * Math.pow(1 - c, 1.15));
   }
 
   function resizeScope() {
@@ -923,7 +973,7 @@
   }
 
   function drawCrossingAndFlash(ctx, t, w, h, now, elapsed) {
-    if (level !== "hard") return;
+    return; // old hard-mode letter crossings removed
     const idx = activeCrossingIndex(elapsed);
     if (idx >= 0 && letters[idx] !== true && letters[idx] !== CODE[idx]) {
       const pace = currentPaceX(now, w);
@@ -977,11 +1027,19 @@
     const progress = playStart ? roundProgress(now) : 0;
     const pace = currentPaceX(now, w);
 
-    drawEq(ctx, friendY, t, w, h, cf, "friend", elapsed, pace);
-    drawEq(ctx, grammyY, t, w, h, cg, "grammy", elapsed, pace);
+    const two = twoLine();
+    // Bars show how clearly the voice on that line is coming through.
+    const barBlue = two ? (voiceLine === "blue" ? Math.max(cf, 0) : cf * 0.25) : Math.max(cf, cg);
+    const barGold = voiceLine === "gold" ? Math.max(cg, 0) : cg * 0.25;
+    drawEq(ctx, friendY, t, w, h, barBlue, "friend", elapsed, pace);
+    if (two) drawEq(ctx, grammyY, t, w, h, barGold, "grammy", elapsed, pace);
 
-    strokeLine(ctx, friendY, t, w, h, "#6ee7ff", "rgba(110, 231, 255, " + (0.18 + cf * 0.35) + ")", cf, progress);
-    strokeLine(ctx, grammyY, t, w, h, "#f0c36a", "rgba(240, 195, 106, " + (0.18 + cg * 0.35) + ")", cg, progress);
+    const blueHot = two ? (voiceLine === "blue" ? 1 : 0.35) : 1;
+    strokeLine(ctx, friendY, t, w, h, "#6ee7ff", "rgba(110, 231, 255, " + ((0.18 + cf * 0.35) * blueHot + 0.05) + ")", cf, progress);
+    if (two) {
+      const goldHot = voiceLine === "gold" ? 1 : 0.35;
+      strokeLine(ctx, grammyY, t, w, h, "#f0c36a", "rgba(240, 195, 106, " + ((0.18 + cg * 0.35) * goldHot + 0.05) + ")", cg, progress);
+    }
 
     drawCrossingAndFlash(ctx, t, w, h, now, elapsed);
 
@@ -1008,7 +1066,7 @@
   }
 
   function renderCodeStrip() {
-    if (level !== "hard") {
+    if (true) {
       codeStrip.hidden = true;
       return;
     }
@@ -1050,6 +1108,7 @@
   }
 
   function updateCrossings(now, elapsed, sx, sy, t, w, h, progress, pointerOk) {
+    return; // old hard-mode letter crossings removed
     if (level !== "hard" || inCountdown(now)) return;
     for (let i = 0; i < CROSS_AT.length; i++) {
       if (letters[i] == null && elapsed > CROSS_AT[i] + CROSS_WINDOW) {
@@ -1099,7 +1158,7 @@
 
   function computePoints(friendScore, grammyScore, caught) {
     let pts = friendScore + grammyScore + speedBonus();
-    if (level === "hard") {
+    if (false) {
       pts += letterCount() * LETTER_POINTS;
       if (letterCount() === 5) pts += 100;
       if (caught) pts += 50;
@@ -1128,9 +1187,10 @@
         const midY = (fy + gy) / 2;
         pointerY = rect.top + (midY / Math.max(1, h)) * rect.height;
       } else {
-        const followFn = (autoFollow === "grammy" || autoFollow === "hard" || autoFollow === "crossing")
+        let followFn = (autoFollow === "grammy" || autoFollow === "hard" || autoFollow === "crossing")
           ? grammyY
           : friendY;
+        if (autoFollow === "voice") followFn = (twoLine() && voiceLine === "gold") ? grammyY : friendY;
         pointerY = lineYForClientX(followFn, pointerX, now);
       }
     }
@@ -1151,17 +1211,29 @@
     cFriend = combine(rawF, pClose);
     cGrammy = combine(rawG, pClose);
 
+    // Two-line messages: when the lines touch, the voice jumps to the other line.
+    if (twoLine() && !counting && forcedElapsed == null) {
+      while (switchesDone < switchAt.length && elapsed >= switchAt[switchesDone]) {
+        switchesDone += 1;
+        voiceLine = voiceLine === "blue" ? "gold" : "blue";
+        showSwitchPrompt(now);
+        haptic();
+      }
+    }
+    if (switchShownUntil && now > switchShownUntil) hideSwitchPrompt();
+    const vClose = voiceCloseness(cFriend, cGrammy);
+
     if (!counting) {
       const friendDur = friendBuf ? friendBuf.duration : 4.4;
       const grammyDur = grammyBuf ? grammyBuf.duration : 5.0;
       if (elapsed >= FRIEND_AT && elapsed <= FRIEND_AT + friendDur) {
-        friendSum += cFriend;
+        friendSum += vClose;
         friendN += 1;
       }
       if (elapsed >= whisperAt() && elapsed <= whisperAt() + grammyDur) {
-        grammySum += cGrammy;
+        grammySum += vClose;
         grammyN += 1;
-        if (cGrammy >= PERFECT) perfectSeconds += dt;
+        if (vClose >= PERFECT) perfectSeconds += dt;
       }
       if (progress >= 0.8) {
         lateSum += Math.max(cFriend, cGrammy);
@@ -1185,13 +1257,14 @@
       statusEl.textContent = "Get ready";
       hintEl.classList.toggle("hidden", pointerDown);
     } else {
-      const idx = level === "hard" ? activeCrossingIndex(elapsed) : -1;
-      if (idx >= 0 && letters[idx] == null && holdTime > 0) statusEl.textContent = "Hold the crossing";
-      else if (cFriend >= 0.55 && cGrammy >= 0.55) statusEl.textContent = "Both signals";
-      else if (cGrammy >= PERFECT && elapsed >= whisperAt()) statusEl.textContent = level === "hard" ? "Grammy's clue" : "A faint key";
-      else if (cFriend > 0.35 && elapsed >= FRIEND_AT) statusEl.textContent = level === "hard" ? "Friend's message" : "Grammy's message";
+      const keyDur = grammyBuf ? grammyBuf.duration : 3.3;
+      const keyPlaying = elapsed >= whisperAt() && elapsed <= whisperAt() + keyDur + 0.3;
+      const switching = switchShownUntil && now <= switchShownUntil;
+      if (switching) statusEl.textContent = "Switch! The voice moved to the " + voiceLine + " line";
+      else if (keyPlaying) statusEl.textContent = "A faint key";
+      else if (vClose > 0.35 && elapsed >= FRIEND_AT) statusEl.textContent = "Grammy's message";
       else if (pClose < 0.35 && pointerDown) statusEl.textContent = "Keep up with the bars";
-      else if (cFriend > 0.2 || cGrammy > 0.2) statusEl.textContent = "Tuning";
+      else if (vClose > 0.2) statusEl.textContent = "Tuning";
       else if (elapsed >= FRIEND_AT) statusEl.textContent = "Losing the signal";
       else statusEl.textContent = pointerDown ? "Hold the line" : "Follow the lit bars";
       hintEl.classList.toggle("hidden", pointerDown);
@@ -1214,12 +1287,7 @@
       countdownEl.textContent = "";
     }
     if (liveMessage) liveMessage.textContent = "";
-    if (level === "hard") {
-      for (let i = 0; i < letters.length; i++) {
-        if (letters[i] == null) letters[i] = "";
-      }
-      renderCodeStrip();
-    }
+    hideSwitchPrompt();
     const friendScore = Math.round((friendN ? friendSum / friendN : 0) * 100);
     const grammyScore = Math.round((grammyN ? grammySum / grammyN : 0) * 100);
     const caught = perfectSeconds >= CATCH_SECONDS;
@@ -1228,11 +1296,11 @@
     lastCaught = caught;
     lastLetters = letters.slice();
     lastPoints = computePoints(friendScore, grammyScore, caught);
-    lastBadge = level === "hard" && letterCount() === 5 ? "Signal Hunter" : "";
+    lastBadge = "";
     if (window.DecipherQuest) {
       const saved = DecipherQuest.onRoundEnd({
         weekId: DecipherQuest.getCurrentWeek(),
-        level,
+        level: "normal",
         friendScore,
         grammyScore,
         points: lastPoints,
@@ -1268,7 +1336,7 @@
     const nCaught = displayLetters.filter((v) => v && v.length === 1).length;
     const points = (opts && opts.points != null) ? opts.points : lastPoints;
     const badge = (opts && "badge" in opts) ? opts.badge : lastBadge;
-    const isHard = (opts && opts.level) ? opts.level === "hard" : level === "hard";
+    const isHard = false;
 
     if (endClue) {
       endClue.hidden = true;
@@ -1287,7 +1355,9 @@
       endClue.textContent = "";
     } else {
       document.getElementById("end-title").textContent =
-        "The whisper stayed in the static. Follow the gold line and try again.";
+        twoLine()
+          ? "The whisper stayed in the static. Follow the voice when it switches and try again."
+          : "The whisper stayed in the static. Stay on the blue line and try again.";
       endClue.hidden = true;
       endClue.textContent = "";
     }
@@ -1349,24 +1419,28 @@
     if (mg) mg.setAttribute("aria-label", g);
   }
 
-  async function begin(nextLevel) {
-    if (nextLevel) level = nextLevel;
+  async function begin() {
+    level = "normal";
+    msgId = currentMsgId();
     applyLevelLabels();
-    btnNormal.disabled = true;
-    btnHard.disabled = true;
+    if (btnPlay) btnPlay.disabled = true;
     try {
       await ensureAudio();
     } catch (err) {
-      btnNormal.disabled = false;
-      btnHard.disabled = false;
+      if (btnPlay) btnPlay.disabled = false;
       alert("This phone could not start the sound. Try another browser, and keep the silent switch off.");
       return;
     }
     pointerDown = false;
     autoFollow = null;
     forcedElapsed = null;
+    voiceLine = "blue";
+    switchesDone = 0;
+    switchCount = 0;
+    hideSwitchPrompt();
     show(play);
     startGraph();
+    planSwitches();
     running = true;
     statusEl.textContent = "Get ready";
     if (liveMessage) liveMessage.textContent = "";
@@ -1380,8 +1454,7 @@
     renderCodeStrip();
     drawScope(0, 0, 0);
     raf = requestAnimationFrame(tick);
-    btnNormal.disabled = false;
-    btnHard.disabled = false;
+    if (btnPlay) btnPlay.disabled = false;
   }
 
   function onPointer(e) {
@@ -1406,17 +1479,13 @@
   function onUnlockGesture() {
     try { unlockAudioSync(); } catch (_) {}
   }
-  function onStartNormal(e) {
+  function onStartPlay(e) {
     try { unlockAudioSync(); } catch (_) {}
-    begin("normal");
-  }
-  function onStartHard(e) {
-    try { unlockAudioSync(); } catch (_) {}
-    begin("hard");
+    begin();
   }
   function onStartAgain(e) {
     try { unlockAudioSync(); } catch (_) {}
-    begin(level);
+    begin();
   }
 
   function wireScope() {
@@ -1431,12 +1500,10 @@
   function wireButtons() {
     ["pointerdown", "touchstart", "touchend", "click"].forEach((type) => {
       const opts = type === "touchstart" || type === "touchend" ? { passive: true } : false;
-      if (btnNormal) btnNormal.addEventListener(type, type === "click" ? onStartNormal : onUnlockGesture, opts);
-      if (btnHard) btnHard.addEventListener(type, type === "click" ? onStartHard : onUnlockGesture, opts);
+      if (btnPlay) btnPlay.addEventListener(type, type === "click" ? onStartPlay : onUnlockGesture, opts);
       if (againBtn) againBtn.addEventListener(type, type === "click" ? onStartAgain : onUnlockGesture, opts);
       if (btnSound) btnSound.addEventListener(type, type === "click" ? playBeep : onUnlockGesture, opts);
     });
-    if (changeLevelBtn) changeLevelBtn.addEventListener("click", () => show(intro));
     const backQuest = document.getElementById("back-quest");
     const introBack = document.getElementById("intro-back");
     const stubBack = document.getElementById("stub-back");
@@ -1581,6 +1648,21 @@
       elapsed: playElapsed(performance.now()),
       audio: (window.__decipher && window.__decipher.getAudioState) ? window.__decipher.getAudioState() : null,
     }),
+    paceClientX: () => {
+      const rect = scope.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.floor(rect.width * dpr));
+      return clientXForCanvasX(currentPaceX(performance.now(), w), rect, w);
+    },
+    debug: () => ({
+      msgId, cfg: cfg(), voiceLine, switchesDone, switchCount, switchAt: switchAt.slice(),
+      switchVisible: !!(switchPrompt && !switchPrompt.hidden),
+      status: statusEl.textContent,
+      friendGain: friendGain ? friendGain.gain.value : null,
+      keyGain: grammyGain ? grammyGain.gain.value : null,
+      noiseGain: noiseGain ? noiseGain.gain.value : null,
+      cFriend, cGrammy, scrollX,
+    }),
     friendYForClientX: (x) => lineYForClientX(friendY, x, performance.now()),
     grammyYForClientX: (x) => lineYForClientX(grammyY, x, performance.now()),
   };
@@ -1602,8 +1684,7 @@
       statusEl.textContent = "Get ready";
       renderCodeStrip();
     } else if (kind === "crossing") {
-      level = "hard";
-      letters = ["M", "I", "S", null, null];
+      letters = [null, null, null, null, null];
       forcedElapsed = 4.2;
       playStart = startTime - forcedElapsed * 1000;
       if (countdownEl) {
@@ -1618,7 +1699,7 @@
       const gy = grammyY(pace, forcedElapsed, w, h);
       flashX = pace;
       flashY = (fy + gy) / 2;
-      flashLetter = "S";
+      flashLetter = "";
       flashUntil = performance.now() + 480;
       pointerDown = true;
       pointerX = clientXForCanvasX(pace, rect, w);
@@ -1648,11 +1729,6 @@
       scrollX += (kind === "countdown" ? SPEED_COUNTDOWN : 70) * dt * 1.2;
       const t = (now - startTime) / 1000;
       if (kind === "crossing") {
-        if (now > flashUntil - 200 && letters[2] == null) {
-          letters[2] = "S";
-          renderCodeStrip();
-          flashSlot(2);
-        }
         drawScope(t, 0.7, 0.7);
       } else if (kind === "countdown") {
         if (countdownEl) {
@@ -1670,36 +1746,6 @@
 
   const params = new URLSearchParams(location.search);
   const preview = params.get("preview");
-  const qLevel = params.get("level");
-  if (qLevel === "hard" || qLevel === "normal") level = qLevel;
-  if (preview === "end") {
-    level = "normal";
-    showEnd(74, 81, true, { level: "normal" });
-  }
-  if (preview === "endhard") {
-    level = "hard";
-    lastLetters = ["M", "I", "S", "T", "Y"];
-    lastPoints = 1000 + 50 + Math.round((88 + 91) / 4);
-    lastBadge = "Signal Hunter";
-    showEnd(88, 91, true, {
-      level: "hard",
-      letters: lastLetters,
-      points: lastPoints,
-      badge: lastBadge,
-    });
-  }
-  if (preview === "endmiss") {
-    level = "hard";
-    lastLetters = ["M", "", "S", "", "Y"];
-    lastPoints = 400 + Math.round((68 + 22) / 4);
-    lastBadge = "";
-    showEnd(68, 22, false, {
-      level: "hard",
-      letters: lastLetters,
-      points: lastPoints,
-      badge: "",
-    });
-  }
   if (preview === "play" || preview === "countdown" || preview === "crossing") {
     startPreview(preview);
   }

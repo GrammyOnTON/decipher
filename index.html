@@ -67,17 +67,19 @@
           <p class="hint sound-hint">No sound? Check the silent switch.</p>
           <p id="sound-status" class="hint" hidden></p>
           <div class="level-row">
-            <button id="btn-normal" type="button">Normal</button>
-            <button id="btn-hard" type="button" class="hard">Hard</button>
+            <button id="btn-play" type="button">&#9654; Start</button>
           </div>
         </div>
       </div>
       <div class="intro-more">
-        <ul class="legend">
-          <li><span class="swatch cyan" aria-hidden="true"></span> The blue line is the main message.</li>
-          <li><span class="swatch gold" aria-hidden="true"></span> The gold line is a faint key hidden in the static.</li>
+        <ul class="legend" id="legend-single">
+          <li><span class="swatch cyan" aria-hidden="true"></span> Grammy's message and the faint key both hide on the blue line.</li>
+          <li><span class="swatch gold" aria-hidden="true"></span> When the key is playing, the screen says "A faint key".</li>
         </ul>
-        <p class="hint">When the lines drift together, you can hear both. On Hard, hold a crossing to catch a letter.</p>
+        <ul class="legend" id="legend-two" hidden>
+          <li><span class="swatch cyan" aria-hidden="true"></span> The blue line and the gold line both carry the signal.</li>
+          <li><span class="swatch gold" aria-hidden="true"></span> When the lines touch and "Switch!" appears, the voice jumps to the other line. Follow it there.</li>
+        </ul>
         <div class="actions intro-back">
           <button id="intro-back" type="button" class="ghost">Back to the quest</button>
         </div>
@@ -110,6 +112,7 @@
         <canvas id="scope" width="390" height="320" aria-label="Two signal lines. Hold your finger on a glowing line to hear it. Follow the lit bars."></canvas>
         <p id="countdown" hidden aria-hidden="true"></p>
         <p id="finger-hint">Hold a glowing line</p>
+        <div id="switch-prompt" hidden aria-live="assertive">Switch!</div>
       </div>
       <div id="meter-wrap">
         <div class="meter-row">
@@ -166,13 +169,13 @@
       <div class="actions">
         <button id="share" type="button">Share</button>
         <button id="again" type="button" class="ghost">Play again</button>
-        <button id="change-level" type="button" class="ghost">Change level</button>
         <button id="back-quest" type="button" class="ghost">Back to the quest</button>
       </div>
       <p id="share-toast" class="hint" hidden>Link copied</p>
     </section>
   </main>
   <script src="source-config.js"></script>
+  <script src="messages.js"></script>
   <script src="quest.js"></script>
   <script src="game.js"></script>
   <script src="telegram.js"></script>
