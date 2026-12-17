@@ -1,0 +1,1706 @@
+(() => {
+  "use strict";
+
+  const SRC = window.DecipherSource || {};
+  const FRIEND_URL = SRC.hardMessage || "audio/friend-sample.mp3";
+  const GRAMMY_URL = SRC.hardKey || "audio/grammy-clue.mp3";
+  const NORMAL_MSG_URL = SRC.normalMessage || "audio/grammy-message.mp3";
+  const NORMAL_KEY_URL = SRC.normalKey || "audio/grammy-key.mp3";
+  const CLUE = "Not the sea. Higher.";
+  const FRIEND_TEXT = "Hey, it's me. Call me when you hear this.";
+  const COUNTDOWN_SECS = 3;
+  const FRIEND_AT = 1.2;
+  const HARD_WHISPER_AT = 3.6;
+  const NORMAL_KEY_BEAT = 1.0;
+  const PERFECT = 0.82;
+  const CATCH_SECONDS = 1.35;
+  const SPEED_START = 22;
+  const SPEED_END = 150;
+  const SPEED_COUNTDOWN = 16;
+  const CODE = "MISTY";
+  const CROSS_AT = [1.2, 2.7, 4.2, 5.8, 7.4];
+  const HOLD_NEED = 0.32;
+  const CROSS_WINDOW = 0.55;
+  const LETTER_POINTS = 200;
+  const BAR_N = 40;
+
+  const intro = document.getElementById("screen-intro");
+  const play = document.getElementById("screen-play");
+  const end = document.getElementById("screen-end");
+  const btnNormal = document.getElementById("btn-normal");
+  const btnHard = document.getElementById("btn-hard");
+  const scope = document.getElementById("scope");
+  const staticCanvas = document.getElementById("static");
+  const statusEl = document.getElementById("play-status");
+  const liveMessage = document.getElementById("live-message");
+  const hintEl = document.getElementById("finger-hint");
+  const countdownEl = document.getElementById("countdown");
+  const shareBtn = document.getElementById("share");
+  const againBtn = document.getElementById("again");
+  const changeLevelBtn = document.getElementById("change-level");
+  const toast = document.getElementById("share-toast");
+  const codeStrip = document.getElementById("code-strip");
+  const codeSlots = [...codeStrip.querySelectorAll(".code-slot")];
+
+  const meters = {
+    friend: {
+      fill: document.getElementById("meter-friend-fill"),
+      pct: document.getElementById("meter-friend-pct"),
+      el: document.getElementById("meter-friend"),
+    },
+    grammy: {
+      fill: document.getElementById("meter-grammy-fill"),
+      pct: document.getElementById("meter-grammy-pct"),
+      el: document.getElementById("meter-grammy"),
+    },
+  };
+
+  let audioCtx = null;
+  let friendBuf = null;
+  let grammyBuf = null;
+  let hardFriendBuf = null;
+  let hardGrammyBuf = null;
+  let normalMsgBuf = null;
+  let normalKeyBuf = null;
+  let preloadHardFriend = null;
+  let preloadHardGrammy = null;
+  let preloadNormalMsg = null;
+  let preloadNormalKey = null;
+
+  function startPreload() {
+    try {
+      if (!preloadHardFriend) preloadHardFriend = fetch(FRIEND_URL).then((r) => r.arrayBuffer());
+      if (!preloadHardGrammy) preloadHardGrammy = fetch(GRAMMY_URL).then((r) => r.arrayBuffer());
+      if (!preloadNormalMsg) preloadNormalMsg = fetch(NORMAL_MSG_URL).then((r) => r.arrayBuffer());
+      if (!preloadNormalKey) preloadNormalKey = fetch(NORMAL_KEY_URL).then((r) => r.arrayBuffer());
+    } catch (_) {}
+  }
+
+  function whisperAt() {
+    if (level === "hard") return HARD_WHISPER_AT;
+    const dur = friendBuf ? friendBuf.duration : (normalMsgBuf ? normalMsgBuf.duration : 28.3);
+    return FRIEND_AT + dur + NORMAL_KEY_BEAT;
+  }
+
+  function selectLevelBuffers() {
+    if (level === "hard") {
+      friendBuf = hardFriendBuf;
+      grammyBuf = hardGrammyBuf;
+    } else {
+      friendBuf = normalMsgBuf;
+      grammyBuf = normalKeyBuf;
+    }
+  }
+
+  let raf = 0;
+  let running = false;
+  let level = "normal";
+  let startTime = 0;
+  let playStart = 0;
+  let endAt = 0;
+  let playDuration = 9.2;
+  let pointerDown = false;
+  let pointerX = 0;
+  let pointerY = 0;
+  let cFriend = 0;
+  let cGrammy = 0;
+  let friendSum = 0;
+  let friendN = 0;
+  let grammySum = 0;
+  let grammyN = 0;
+  let perfectSeconds = 0;
+  let lastTs = 0;
+  let scrollX = 0;
+  let friendGain = null;
+  let grammyGain = null;
+  let noiseGain = null;
+  let friendAnalyser = null;
+  let grammyAnalyser = null;
+  let nodes = [];
+  let masterGain = null;
+  let mediaDest = null;
+  let audioUnlocked = false;
+  let lastAudioError = "";
+  let audioHooked = false;
+  const mediaOut = document.getElementById("media-out");
+  const mediaKick = document.getElementById("media-kick");
+  const mediaBeep = document.getElementById("media-beep");
+  const btnSound = document.getElementById("btn-sound");
+  const soundStatus = document.getElementById("sound-status");
+  const friendBars = new Float32Array(BAR_N);
+  const grammyBars = new Float32Array(BAR_N);
+  const friendBins = new Uint8Array(64);
+  const grammyBins = new Uint8Array(64);
+  friendBars.fill(0.12);
+  grammyBars.fill(0.12);
+  let lastFriend = 0;
+  let lastGrammy = 0;
+  let lastCaught = false;
+  let lastPoints = 0;
+  let lastLetters = [null, null, null, null, null];
+  let lastBadge = "";
+  let letters = [null, null, null, null, null];
+  let holdTime = 0;
+  let flashUntil = 0;
+  let flashX = 0;
+  let flashY = 0;
+  let flashLetter = "";
+  let autoFollow = null;
+  let forcedElapsed = null;
+  let lateSum = 0;
+  let lateN = 0;
+  const hub = document.getElementById("screen-hub");
+  const stub = document.getElementById("screen-stub");
+  let fadeTimer = 0;
+  let endingAudio = false;
+
+  function show(screen) {
+    for (const el of [hub, intro, play, end, stub]) {
+      if (!el) continue;
+      const on = el === screen;
+      el.classList.toggle("active", on);
+      el.hidden = !on;
+    }
+  }
+
+  function showHub() {
+    show(hub);
+    if (window.DecipherQuest && DecipherQuest.render) DecipherQuest.render();
+  }
+
+  function showStub(week) {
+    const w = week || (window.DecipherQuest && DecipherQuest.weekById(DecipherQuest.getCurrentWeek()));
+    const eye = document.getElementById("stub-eyebrow");
+    const title = document.getElementById("stub-title");
+    const lede = document.getElementById("stub-lede");
+    const hint = document.getElementById("stub-hint");
+    if (eye) eye.textContent = w ? ("Message " + w.id + " of 8") : "Message";
+    if (title) title.textContent = w ? w.title : "";
+    if (lede) lede.textContent = "This week's transmission is not recorded yet. The lock and the key are ready. Grammy's spoken line still needs to be written and recorded.";
+    if (hint) hint.textContent = w ? ("Opens " + (window.DecipherQuest ? DecipherQuest.formatOpenDate(w.opens) : "") + ".") : "";
+    show(stub);
+  }
+
+  function openWeek(id) {
+    if (window.DecipherQuest) DecipherQuest.setCurrentWeek(id);
+    const snap = window.DecipherQuest && DecipherQuest.snapshot();
+    const week = snap && snap.weeks.find((w) => w.id === id);
+    if (!week) return;
+    if (week.status === "locked-date" || week.status === "need-key" || week.status === "keyed-wait") return;
+    if (!week.hasAudio || week.status === "stub" || week.status === "stub-played") {
+      showStub(week);
+      return;
+    }
+    show(intro);
+  }
+
+  function nowElapsed(now) {
+    if (forcedElapsed != null) return forcedElapsed;
+    if (!playStart) return 0;
+    return Math.max(0, (now - playStart) / 1000);
+  }
+
+  function playElapsed(now) {
+    return nowElapsed(now);
+  }
+
+  function inCountdown(now) {
+    if (forcedElapsed != null) return false;
+    return now < playStart;
+  }
+
+  function roundProgress(now) {
+    const elapsed = playElapsed(now);
+    if (inCountdown(now)) return 0;
+    return Math.min(1, elapsed / Math.max(0.01, playDuration));
+  }
+
+  function thicknessMul(progress) {
+    return 3 - 2 * progress;
+  }
+
+  function scrollSpeed(now) {
+    if (inCountdown(now)) return SPEED_COUNTDOWN;
+    const p = roundProgress(now);
+    const eased = p * p * (0.35 + 0.65 * p);
+    const top = level === "hard" ? SPEED_END + 18 : SPEED_END;
+    return SPEED_START + (top - SPEED_START) * eased;
+  }
+
+  function paceXFor(elapsed, w) {
+    const p = Math.min(1, Math.max(0, elapsed / Math.max(0.01, playDuration)));
+    const eased = p * p * (0.3 + 0.7 * p);
+    return w * (0.16 + 0.70 * eased);
+  }
+
+  function currentPaceX(now, w) {
+    if (inCountdown(now)) return w * 0.16;
+    return paceXFor(playElapsed(now), w);
+  }
+
+  function litAmount(barX, pace, w) {
+    if (inCountdown(performance.now())) return 0;
+    const lead = w * 0.18;
+    const rear = w * 0.07;
+    if (barX < pace - rear || barX > pace + lead) return 0;
+    const peak = pace + lead * 0.32;
+    const dist = barX - peak;
+    const sigma = lead * 0.42;
+    return Math.exp(-(dist * dist) / (2 * sigma * sigma));
+  }
+
+  function paceCloseness(sx, pace, w, progress) {
+    const window = w * (0.17 - 0.07 * progress);
+    const dist = Math.abs(sx - pace);
+    return Math.max(0, 1 - dist / (window * 1.35));
+  }
+
+  function combine(lineClose, paceClose) {
+    return lineClose * (0.4 + 0.6 * paceClose);
+  }
+
+  function crossingState(elapsed) {
+    let close = 0;
+    let side = 1;
+    for (let i = 0; i < CROSS_AT.length; i++) {
+      const d = Math.abs(elapsed - CROSS_AT[i]);
+      const c = Math.max(0, 1 - Math.pow(d / 0.55, 4));
+      if (c > close) close = c;
+      if (elapsed >= CROSS_AT[i]) side = (i % 2 === 0) ? -1 : 1;
+    }
+    return { close, side };
+  }
+
+  function friendY(x, t, w, h) {
+    if (level === "hard") return hardY(x, t, w, h, 1);
+    const mid = h * 0.40;
+    const amp = Math.min(34, h * 0.07);
+    return (
+      mid +
+      amp * Math.sin((x + scrollX) / 56) +
+      amp * 0.28 * Math.sin((x + scrollX) / 20 + 0.4)
+    );
+  }
+
+  function grammyY(x, t, w, h) {
+    if (level === "hard") return hardY(x, t, w, h, -1);
+    const mid = h * 0.60;
+    const amp = Math.min(34, h * 0.07);
+    const drift = Math.min(h * 0.18, 78) * Math.sin(t * 0.32);
+    const sx = scrollX * 0.93;
+    return (
+      mid +
+      drift +
+      amp * Math.sin((x + sx) / 61 + 1.15) +
+      amp * 0.3 * Math.sin((x + sx) / 23 + 0.8)
+    );
+  }
+
+  function hardY(x, t, w, h, sign) {
+    const mid = h * 0.50;
+    const amp = Math.min(h * 0.20, 110);
+    const now = performance.now();
+    const elapsed = playElapsed(now);
+    const { close, side } = crossingState(elapsed);
+    const pace = currentPaceX(now, w);
+    const dx = (x - pace) / Math.max(1, w);
+    const slope = amp * 1.55 * dx;
+    const sep = amp * side * (1 - close) + slope * (0.2 + 0.8 * close);
+    const wobble = Math.min(12, h * 0.018) * Math.sin((x + scrollX) / 28 + (sign > 0 ? 0.3 : 1.1));
+    return mid + sign * sep + wobble * (1 - close);
+  }
+
+  function closenessFromDist(dist, height, progress) {
+    const base = Math.max(72, height * 0.17);
+    const scale = base * thicknessMul(progress);
+    return Math.max(0, 1 - dist / scale);
+  }
+
+  function getAudioSession() {
+    try {
+      return navigator.audioSession || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function setPlaybackSession() {
+    try {
+      const session = getAudioSession();
+      if (session && "type" in session) session.type = "playback";
+    } catch (err) {}
+  }
+
+  function canUseMediaDest(ctx) {
+    try {
+      return !!(ctx && typeof ctx.createMediaStreamDestination === "function");
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function assignSrcObject(el, stream) {
+    if (!el || !stream) return false;
+    try {
+      if (!("srcObject" in el)) return false;
+      el.srcObject = stream;
+      return true;
+    } catch (err) {
+      lastAudioError = (err && err.message) ? err.message : String(err);
+      return false;
+    }
+  }
+
+  function hookAudioState() {
+    if (!audioCtx || audioHooked) return;
+    audioHooked = true;
+    const onState = () => {
+      if (!audioCtx) return;
+      if (audioCtx.state === "interrupted" || audioCtx.state === "suspended") {
+        if (document.visibilityState === "visible") resumeAudio();
+      }
+    };
+    audioCtx.addEventListener("statechange", onState);
+    if (typeof audioCtx.onstatechange === "object" || audioCtx.onstatechange == null) {
+      const prev = audioCtx.onstatechange;
+      audioCtx.onstatechange = function () {
+        if (typeof prev === "function") prev.apply(this, arguments);
+        onState();
+      };
+    }
+  }
+
+  function playEl(el) {
+    if (!el) return;
+    try {
+      el.muted = false;
+      el.volume = el === mediaKick ? 0.02 : 1;
+      el.setAttribute("playsinline", "");
+      el.setAttribute("webkit-playsinline", "");
+      const p = el.play();
+      if (p && typeof p.catch === "function") p.catch((err) => {
+        lastAudioError = (err && err.message) ? err.message : String(err);
+      });
+    } catch (err) {
+      lastAudioError = (err && err.message) ? err.message : String(err);
+    }
+  }
+
+  function setupHtmlOutput() {
+    if (!audioCtx) return;
+    if (!masterGain) {
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 1;
+    }
+    try {
+      if (!mediaDest && canUseMediaDest(audioCtx)) {
+        mediaDest = audioCtx.createMediaStreamDestination();
+      }
+    } catch (err) {
+      mediaDest = null;
+    }
+    try { masterGain.disconnect(); } catch (_) {}
+    try { masterGain.connect(audioCtx.destination); } catch (_) {}
+    if (mediaDest) {
+      try { masterGain.connect(mediaDest); } catch (_) {}
+      if (mediaOut && mediaDest.stream) {
+        try {
+          if (mediaOut.srcObject !== mediaDest.stream) assignSrcObject(mediaOut, mediaDest.stream);
+        } catch (_) {}
+        playEl(mediaOut);
+      }
+    }
+    playEl(mediaKick);
+  }
+
+  function unlockAudioSync() {
+    lastAudioError = "";
+    setPlaybackSession();
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) {
+      lastAudioError = "No AudioContext";
+      return false;
+    }
+    try {
+      if (!audioCtx || audioCtx.state === "closed") {
+        audioCtx = new AC();
+        audioHooked = false;
+      }
+      if (audioCtx.state !== "running") audioCtx.resume();
+      hookAudioState();
+      setupHtmlOutput();
+      audioUnlocked = true;
+      return true;
+    } catch (err) {
+      lastAudioError = (err && err.message) ? err.message : String(err);
+      return false;
+    }
+  }
+
+  function resumeAudio() {
+    if (!audioUnlocked && !audioCtx) return;
+    setPlaybackSession();
+    if (audioCtx && audioCtx.state !== "closed" && audioCtx.state !== "running") {
+      try { audioCtx.resume(); } catch (_) {}
+    }
+    try {
+      if (mediaOut && mediaOut.srcObject) playEl(mediaOut);
+      if (mediaKick && audioUnlocked) playEl(mediaKick);
+    } catch (_) {}
+  }
+
+  async function ensureAudio() {
+    startPreload();
+    unlockAudioSync();
+    if (!audioCtx) throw new Error(lastAudioError || "No AudioContext");
+    if (audioCtx.state !== "running") {
+      try { await audioCtx.resume(); } catch (err) {
+        lastAudioError = (err && err.message) ? err.message : String(err);
+      }
+    }
+    const decode = (arr) =>
+      new Promise((resolve, reject) => {
+        const copy = arr.slice(0);
+        const ret = audioCtx.decodeAudioData(copy, resolve, reject);
+        if (ret && typeof ret.then === "function") ret.then(resolve, reject);
+      });
+    startPreload();
+    if (!hardFriendBuf) hardFriendBuf = await decode(await preloadHardFriend);
+    if (!hardGrammyBuf) hardGrammyBuf = await decode(await preloadHardGrammy);
+    if (!normalMsgBuf) normalMsgBuf = await decode(await preloadNormalMsg);
+    if (!normalKeyBuf) normalKeyBuf = await decode(await preloadNormalKey);
+    selectLevelBuffers();
+    setupHtmlOutput();
+  }
+
+  function playBeep() {
+    unlockAudioSync();
+    if (soundStatus) {
+      soundStatus.hidden = false;
+      soundStatus.textContent = "Playing a test tone…";
+    }
+    let usedHtmlBeep = false;
+    if (mediaBeep) {
+      try {
+        mediaBeep.currentTime = 0;
+      } catch (_) {}
+      playEl(mediaBeep);
+      usedHtmlBeep = true;
+    }
+    if (!usedHtmlBeep && audioCtx && masterGain) {
+      try {
+        const osc = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = 523.25;
+        const t0 = audioCtx.currentTime;
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(0.22, t0 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.3);
+        osc.connect(g);
+        g.connect(masterGain);
+        osc.start(t0);
+        osc.stop(t0 + 0.34);
+      } catch (err) {
+        lastAudioError = (err && err.message) ? err.message : String(err);
+      }
+    }
+    if (soundStatus) {
+      window.setTimeout(() => {
+        soundStatus.textContent = audioCtx && audioCtx.state === "running"
+          ? "If you heard a beep, you're set. If not, check the silent switch and volume."
+          : "Sound is still starting. Try the button again, and check the silent switch.";
+      }, 400);
+    }
+  }
+
+  function connectOut(node) {
+    if (!node) return;
+    if (masterGain) node.connect(masterGain);
+    else node.connect(audioCtx.destination);
+  }
+
+  function makeNoise(ctx) {
+    const length = Math.floor(ctx.sampleRate * 1.5);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = 1600;
+    filter.Q.value = 0.45;
+    const gain = ctx.createGain();
+    gain.gain.value = 0.35;
+    src.connect(filter).connect(gain);
+    src.start();
+    return { src, gain };
+  }
+
+  function playBuffer(ctx, buffer, when) {
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    src.connect(gain);
+    src.start(when);
+    return { src, gain };
+  }
+
+  function stopNodes() {
+    for (const n of nodes) {
+      try { n.stop(); } catch (_) {}
+      try { n.disconnect(); } catch (_) {}
+    }
+    nodes = [];
+    friendGain = grammyGain = noiseGain = friendAnalyser = grammyAnalyser = null;
+  }
+
+  function cancelPendingFade() {
+    if (fadeTimer) {
+      clearTimeout(fadeTimer);
+      fadeTimer = 0;
+    }
+    endingAudio = false;
+  }
+
+  function currentGainValue(node) {
+    try {
+      if (node && node.gain) return node.gain.value;
+    } catch (_) {}
+    return 0;
+  }
+
+  function restoreMasterGain() {
+    if (!masterGain) return;
+    try {
+      const now = audioCtx ? audioCtx.currentTime : 0;
+      const cur = currentGainValue(masterGain);
+      masterGain.gain.cancelScheduledValues(now);
+      masterGain.gain.setValueAtTime(cur > 0 ? cur : 0, now);
+      masterGain.gain.linearRampToValueAtTime(1, now + 0.03);
+    } catch (_) {
+      try { masterGain.gain.value = 1; } catch (__) {}
+    }
+  }
+
+  function fadeToZero(node, now, dur) {
+    if (!node || !node.gain) return;
+    try {
+      const cur = currentGainValue(node);
+      node.gain.cancelScheduledValues(now);
+      node.gain.setValueAtTime(Math.max(0, cur), now);
+      node.gain.linearRampToValueAtTime(0, now + dur);
+    } catch (_) {
+      try { node.gain.value = 0; } catch (__) {}
+    }
+  }
+
+  function fadeOutGameAudio(seconds) {
+    const dur = seconds == null ? 0.5 : Math.max(0, seconds);
+    endingAudio = true;
+    if (fadeTimer) {
+      clearTimeout(fadeTimer);
+      fadeTimer = 0;
+    }
+    const now = audioCtx ? audioCtx.currentTime : 0;
+    fadeToZero(friendGain, now, dur);
+    fadeToZero(grammyGain, now, dur);
+    fadeToZero(noiseGain, now, dur);
+    fadeToZero(masterGain, now, dur);
+    const after = function () {
+      fadeTimer = 0;
+      stopNodes();
+      if (masterGain) {
+        try {
+          const t = audioCtx ? audioCtx.currentTime : 0;
+          masterGain.gain.cancelScheduledValues(t);
+          masterGain.gain.setValueAtTime(0, t);
+        } catch (_) {
+          try { masterGain.gain.value = 0; } catch (__) {}
+        }
+      }
+    };
+    if (dur <= 0 || !audioCtx) after();
+    else fadeTimer = setTimeout(after, Math.ceil(dur * 1000) + 40);
+  }
+
+  function startGraph() {
+    cancelPendingFade();
+    stopNodes();
+    restoreMasterGain();
+    const ctx = audioCtx;
+    const now = ctx.currentTime;
+    const playAt = now + COUNTDOWN_SECS;
+    selectLevelBuffers();
+    const friendStart = FRIEND_AT;
+    const grammyStart = whisperAt();
+
+    const noise = makeNoise(ctx);
+    noiseGain = noise.gain;
+    nodes.push(noise.src, noise.gain);
+
+    const friend = playBuffer(ctx, friendBuf, playAt + friendStart);
+    friendGain = friend.gain;
+    nodes.push(friend.src, friend.gain);
+
+    const grammy = playBuffer(ctx, grammyBuf, playAt + grammyStart);
+    grammyGain = grammy.gain;
+    nodes.push(grammy.src, grammy.gain);
+
+    friendAnalyser = ctx.createAnalyser();
+    grammyAnalyser = ctx.createAnalyser();
+    for (const a of [friendAnalyser, grammyAnalyser]) {
+      a.fftSize = 128;
+      a.smoothingTimeConstant = 0.62;
+    }
+    friend.gain.connect(friendAnalyser);
+    grammy.gain.connect(grammyAnalyser);
+    const presenceSource = level === "hard" ? grammy.gain : friend.gain;
+    const plainSource = level === "hard" ? friend.gain : grammy.gain;
+    connectOut(plainSource);
+    try {
+      const presence = ctx.createBiquadFilter();
+      presence.type = "peaking";
+      presence.frequency.value = 2200;
+      presence.Q.value = 1;
+      presence.gain.value = 2.5;
+      const air = ctx.createBiquadFilter();
+      air.type = "peaking";
+      air.frequency.value = 1400;
+      air.Q.value = 0.9;
+      air.gain.value = 1.8;
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -14;
+      comp.knee.value = 16;
+      comp.ratio.value = 2.4;
+      comp.attack.value = 0.008;
+      comp.release.value = 0.16;
+      presenceSource.connect(presence);
+      presence.connect(air);
+      air.connect(comp);
+      connectOut(comp);
+      nodes.push(presence, air, comp);
+    } catch (_) {
+      connectOut(presenceSource);
+    }
+    connectOut(noise.gain);
+    nodes.push(friendAnalyser, grammyAnalyser);
+    resumeAudio();
+
+    startTime = performance.now();
+    playStart = startTime + COUNTDOWN_SECS * 1000;
+    lastTs = startTime;
+    scrollX = 0;
+    const friendEnd = friendStart + friendBuf.duration;
+    const grammyEnd = grammyStart + grammyBuf.duration;
+    const audioEnd = Math.max(friendEnd, grammyEnd) + 0.7;
+    const hardEnd = level === "hard" ? CROSS_AT[CROSS_AT.length - 1] + 1.3 : 0;
+    playDuration = Math.max(audioEnd, hardEnd);
+    endAt = playStart + playDuration * 1000;
+    friendSum = friendN = grammySum = grammyN = 0;
+    lateSum = lateN = 0;
+    perfectSeconds = 0;
+    cFriend = cGrammy = 0;
+    letters = [null, null, null, null, null];
+    holdTime = 0;
+    flashUntil = 0;
+    flashLetter = "";
+    friendBars.fill(0.12);
+    grammyBars.fill(0.12);
+  }
+
+  function setGains(cf, cg, elapsed) {
+    if (endingAudio) return;
+    const now = audioCtx ? audioCtx.currentTime : 0;
+    const set = (node, value) => {
+      if (!node) return;
+      node.gain.setTargetAtTime(value, now, 0.07);
+    };
+    const inFriend = elapsed >= FRIEND_AT;
+    const inGrammy = elapsed >= whisperAt();
+    if (level === "hard") {
+      set(friendGain, inFriend ? Math.pow(Math.max(0, cf), 0.9) * 0.95 : 0);
+      const grammyPeak = 0.9 * Math.pow(10, 5.5 / 20);
+      set(grammyGain, inGrammy ? Math.pow(Math.max(0, cg), 0.72) * grammyPeak : 0);
+      const best = Math.max(inFriend ? cf : 0, inGrammy ? cg : 0);
+      set(noiseGain, 0.035 + 0.46 * Math.pow(1 - best, 1.15));
+    } else {
+      const msgPeak = 0.9 * Math.pow(10, 5.5 / 20);
+      set(friendGain, inFriend ? Math.pow(Math.max(0, cf), 0.72) * msgPeak : 0);
+      set(grammyGain, inGrammy ? Math.pow(Math.max(0, cg), 0.8) * 0.40 : 0);
+      const duck = Math.max(inFriend ? cf : 0, inGrammy ? cg * 0.4 : 0);
+      set(noiseGain, 0.05 + 0.44 * Math.pow(1 - duck, 1.1));
+    }
+  }
+
+  function resizeScope() {
+    const rect = scope.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.floor(rect.width * dpr));
+    const h = Math.max(1, Math.floor(rect.height * dpr));
+    if (scope.width !== w || scope.height !== h) {
+      scope.width = w;
+      scope.height = h;
+    }
+    return { w, h, dpr, rect };
+  }
+
+  function capsule(ctx, x, cy, bw, bh) {
+    const height = Math.max(bw, bh);
+    const top = cy - height / 2;
+    const r = bw / 2;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, top, bw, height, r);
+    else {
+      const y0 = top + r;
+      const y1 = top + height - r;
+      ctx.moveTo(x, y0);
+      ctx.arc(x + r, y0, r, Math.PI, 0);
+      ctx.lineTo(x + bw, y1);
+      ctx.arc(x + r, y1, r, 0, Math.PI);
+      ctx.closePath();
+    }
+    ctx.fill();
+  }
+
+  function barFill(kind, intensity, alphaScale) {
+    const t = Math.max(0, Math.min(1, intensity));
+    let r, g, b, a;
+    if (kind === "friend") {
+      if (t < 0.38) {
+        const u = t / 0.38;
+        r = 32 + (80 - 32) * u;
+        g = 120 + (210 - 120) * u;
+        b = 210 + (255 - 210) * u;
+      } else if (t < 0.68) {
+        const u = (t - 0.38) / 0.3;
+        r = 80 + (186 - 80) * u;
+        g = 210 + (242 - 210) * u;
+        b = 255;
+      } else {
+        const u = (t - 0.68) / 0.32;
+        r = 186 + (255 - 186) * u;
+        g = 242 + (255 - 242) * u;
+        b = 255;
+      }
+      a = 0.78 + t * 0.22;
+    } else {
+      if (t < 0.38) {
+        const u = t / 0.38;
+        r = 150 + (240 - 150) * u;
+        g = 100 + (195 - 100) * u;
+        b = 36 + (106 - 36) * u;
+      } else if (t < 0.68) {
+        const u = (t - 0.38) / 0.3;
+        r = 240 + (255 - 240) * u;
+        g = 195 + (236 - 195) * u;
+        b = 106 + (210 - 106) * u;
+      } else {
+        const u = (t - 0.68) / 0.32;
+        r = 255;
+        g = 236 + (255 - 236) * u;
+        b = 210 + (255 - 210) * u;
+      }
+      a = 0.78 + t * 0.22;
+    }
+    a *= alphaScale == null ? 1 : alphaScale;
+    return "rgba(" + (r | 0) + "," + (g | 0) + "," + (b | 0) + "," + a.toFixed(3) + ")";
+  }
+
+  function updateBarHeights(kind, close, elapsed, nowSec, bins) {
+    const arr = kind === "friend" ? friendBars : grammyBars;
+    const dur = kind === "friend"
+      ? (friendBuf ? friendBuf.duration : 4.4)
+      : (grammyBuf ? grammyBuf.duration : 5);
+    const at = kind === "friend" ? FRIEND_AT : whisperAt();
+    const inVoice = running
+      ? elapsed >= at && elapsed <= at + dur
+      : close > 0.2;
+    const clarity = Math.max(0, Math.min(1, close)) * (inVoice ? 1 : 0.22);
+    const seed = kind === "friend" ? 0.15 : 3.7;
+    const hasBins = bins && bins.length > 1;
+    for (let i = 0; i < BAR_N; i++) {
+      const jit =
+        0.5 +
+        0.5 * Math.abs(Math.sin(nowSec * 33 + i * 1.71 + seed)) *
+          Math.abs(Math.sin(nowSec * 19.6 + i * 0.93 + seed * 0.4));
+      const staticH = 0.08 + 0.12 * jit;
+      const pos = i / (BAR_N - 1);
+      const bell = Math.sin(pos * Math.PI);
+      const fluc =
+        0.42 +
+        0.58 *
+          Math.abs(Math.sin(nowSec * 5.15 + i * 0.37 + seed)) *
+          (0.35 + 0.65 * Math.abs(Math.sin(nowSec * 2.05 + i * 0.13 + seed)));
+      const proc = (0.28 + 0.72 * bell) * fluc;
+      let voice = proc;
+      if (hasBins) {
+        const idx = Math.min(bins.length - 1, 1 + Math.floor((i / BAR_N) * (bins.length - 2)));
+        voice = proc * 0.62 + (bins[idx] / 255) * 0.55;
+      }
+      const voiceH = 0.16 + 0.84 * Math.min(1, voice);
+      const boost = Math.min(1, clarity * 1.12);
+      const target = staticH + (voiceH - staticH) * boost;
+      const k = boost > 0.45 ? 0.14 : 0.58;
+      arr[i] += (target - arr[i]) * k;
+    }
+    return arr;
+  }
+
+  function drawEq(ctx, fn, t, w, h, close, kind, elapsed, pace) {
+    let bins = null;
+    const an = kind === "friend" ? friendAnalyser : grammyAnalyser;
+    const buf = kind === "friend" ? friendBins : grammyBins;
+    if (an) {
+      an.getByteFrequencyData(buf);
+      bins = buf;
+    }
+    const levels = updateBarHeights(kind, close, elapsed, t, bins);
+    const pad = w * 0.028;
+    const inner = w - pad * 2;
+    const slot = inner / BAR_N;
+    const barW = Math.max(2.4, slot * 0.40);
+    const maxHalf = h * 0.14;
+    const minH = barW * 1.15;
+    for (let i = 0; i < BAR_N; i++) {
+      const cx = pad + (i + 0.5) * slot;
+      const x = cx - barW / 2;
+      const cy = fn(cx, t, w, h);
+      const lit = litAmount(cx, pace, w);
+      const intensity = Math.min(1, levels[i] * (0.22 + 0.4 * close) + lit * 0.88);
+      const bh = minH + intensity * (maxHalf * 2 - minH);
+      ctx.fillStyle = barFill(kind, intensity, 0.16 + lit * 0.1);
+      capsule(ctx, x - barW * 0.75, cy, barW * 2.5, bh + barW * 2.4);
+      ctx.fillStyle = barFill(kind, intensity, 0.32 + lit * 0.15);
+      capsule(ctx, x - barW * 0.28, cy, barW * 1.56, bh + barW * 0.9);
+      ctx.fillStyle = barFill(kind, intensity, 1);
+      capsule(ctx, x, cy, barW, bh);
+      if (intensity > 0.7) {
+        const iw = Math.max(1.4, barW * 0.42);
+        const ia = Math.min(0.92, (intensity - 0.7) / 0.3 * 0.9);
+        ctx.fillStyle = kind === "friend"
+          ? "rgba(255,255,255," + ia.toFixed(3) + ")"
+          : "rgba(255,252,240," + ia.toFixed(3) + ")";
+        capsule(ctx, cx - iw / 2, cy, iw, Math.max(iw, bh * 0.62));
+      }
+    }
+  }
+
+  function strokeLine(ctx, fn, t, w, h, color, glowColor, close, progress) {
+    ctx.beginPath();
+    const steps = Math.ceil(w / 3);
+    for (let i = 0; i <= steps; i++) {
+      const x = (i / steps) * w;
+      const y = fn(x, t, w, h);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    const mul = thicknessMul(progress);
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.strokeStyle = glowColor;
+    ctx.lineWidth = (8 + close * 14) * mul;
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = (2.4 + close * 1.6) * mul;
+    ctx.stroke();
+  }
+
+  function activeCrossingIndex(elapsed) {
+    let best = -1;
+    let bestD = CROSS_WINDOW;
+    for (let i = 0; i < CROSS_AT.length; i++) {
+      const d = Math.abs(elapsed - CROSS_AT[i]);
+      if (d <= bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  function drawCrossingAndFlash(ctx, t, w, h, now, elapsed) {
+    if (level !== "hard") return;
+    const idx = activeCrossingIndex(elapsed);
+    if (idx >= 0 && letters[idx] !== true && letters[idx] !== CODE[idx]) {
+      const pace = currentPaceX(now, w);
+      const fy = friendY(pace, t, w, h);
+      const gy = grammyY(pace, t, w, h);
+      const midY = (fy + gy) / 2;
+      const pulse = 0.45 + 0.55 * Math.abs(Math.sin(now / 180));
+      ctx.beginPath();
+      ctx.arc(pace, midY, 16 + pulse * 10, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255, 244, 208, " + (0.45 + pulse * 0.35) + ")";
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(pace, midY, 7, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(240, 195, 106, 0.7)";
+      ctx.fill();
+    }
+    if (now < flashUntil) {
+      const dur = 520;
+      const u = Math.max(0, Math.min(1, 1 - (flashUntil - now) / dur));
+      const r = Math.max(1, 12 + u * 48);
+      ctx.beginPath();
+      ctx.arc(flashX, flashY, r, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255, 255, 255, " + (0.85 * (1 - u)) + ")";
+      ctx.lineWidth = Math.max(0.5, 4 * (1 - u));
+      ctx.stroke();
+      if (flashLetter) {
+        ctx.font = "700 " + Math.round(h * 0.08) + "px ui-sans-serif, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "rgba(255, 244, 208, " + (0.95 * (1 - u * 0.4)) + ")";
+        ctx.fillText(flashLetter, flashX, flashY - 28 - u * 16);
+      }
+    }
+  }
+
+  function drawScope(t, cf, cg) {
+    const { w, h } = resizeScope();
+    const ctx = scope.getContext("2d");
+    ctx.clearRect(0, 0, w, h);
+
+    ctx.strokeStyle = "rgba(232, 238, 246, 0.06)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.5);
+    ctx.lineTo(w, h * 0.5);
+    ctx.stroke();
+
+    const now = performance.now();
+    const elapsed = playStart ? playElapsed(now) : 0;
+    const progress = playStart ? roundProgress(now) : 0;
+    const pace = currentPaceX(now, w);
+
+    drawEq(ctx, friendY, t, w, h, cf, "friend", elapsed, pace);
+    drawEq(ctx, grammyY, t, w, h, cg, "grammy", elapsed, pace);
+
+    strokeLine(ctx, friendY, t, w, h, "#6ee7ff", "rgba(110, 231, 255, " + (0.18 + cf * 0.35) + ")", cf, progress);
+    strokeLine(ctx, grammyY, t, w, h, "#f0c36a", "rgba(240, 195, 106, " + (0.18 + cg * 0.35) + ")", cg, progress);
+
+    drawCrossingAndFlash(ctx, t, w, h, now, elapsed);
+
+    if (pointerDown) {
+      const css = scope.getBoundingClientRect();
+      const sx = ((pointerX - css.left) / css.width) * w;
+      const sy = ((pointerY - css.top) / css.height) * h;
+      const hot = Math.max(cf, cg);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 16 + hot * 8, 0, Math.PI * 2);
+      ctx.strokeStyle = cg >= cf && cg > 0.35 ? "rgba(240, 195, 106, 0.95)" : "rgba(110, 231, 255, 0.95)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  function updateMeter(kind, close) {
+    const pct = Math.round(close * 100);
+    const m = meters[kind];
+    m.fill.style.width = pct + "%";
+    m.fill.classList.toggle("hot", close >= PERFECT);
+    m.pct.textContent = pct + "%";
+    m.el.setAttribute("aria-valuenow", String(pct));
+  }
+
+  function renderCodeStrip() {
+    if (level !== "hard") {
+      codeStrip.hidden = true;
+      return;
+    }
+    codeStrip.hidden = false;
+    codeSlots.forEach((el, i) => {
+      const v = letters[i];
+      el.classList.remove("caught", "missed", "empty");
+      if (v) {
+        el.textContent = v;
+        el.classList.add("caught");
+      } else if (v === "") {
+        el.textContent = "";
+        el.classList.add("missed");
+      } else {
+        el.textContent = "";
+        el.classList.add("empty");
+      }
+    });
+  }
+
+  function flashSlot(i) {
+    const el = codeSlots[i];
+    if (!el) return;
+    el.classList.remove("flash");
+    void el.offsetWidth;
+    el.classList.add("flash");
+  }
+
+  function lineYForClientX(fn, clientX, now) {
+    const rect = scope.getBoundingClientRect();
+    const t = (now - startTime) / 1000;
+    const x = ((clientX - rect.left) / Math.max(1, rect.width)) * scope.width;
+    const y = fn(x, t, scope.width, scope.height);
+    return rect.top + (y / Math.max(1, scope.height)) * rect.height;
+  }
+
+  function clientXForCanvasX(cx, rect, w) {
+    return rect.left + (cx / Math.max(1, w)) * rect.width;
+  }
+
+  function updateCrossings(now, elapsed, sx, sy, t, w, h, progress, pointerOk) {
+    if (level !== "hard" || inCountdown(now)) return;
+    for (let i = 0; i < CROSS_AT.length; i++) {
+      if (letters[i] == null && elapsed > CROSS_AT[i] + CROSS_WINDOW) {
+        letters[i] = "";
+        renderCodeStrip();
+      }
+    }
+    const idx = activeCrossingIndex(elapsed);
+    if (idx < 0 || letters[idx] != null) {
+      holdTime = 0;
+      return;
+    }
+    const pace = currentPaceX(now, w);
+    const fy = friendY(pace, t, w, h);
+    const gy = grammyY(pace, t, w, h);
+    const midY = (fy + gy) / 2;
+    const closeLines = Math.abs(fy - gy) < Math.max(28, h * 0.08);
+    const tol = Math.max(36, h * 0.09) * thicknessMul(progress);
+    const nearX = Math.abs(sx - pace) < Math.max(36, w * 0.10) * thicknessMul(Math.min(1, progress + 0.15));
+    const nearY = Math.abs(sy - midY) < tol;
+    if (pointerOk && closeLines && nearX && nearY) {
+      holdTime += Math.max(0.008, Math.min(0.05, (now - lastTs) / 1000));
+      if (holdTime >= HOLD_NEED) {
+        letters[idx] = CODE[idx];
+        flashLetter = CODE[idx];
+        flashX = pace;
+        flashY = midY;
+        flashUntil = now + 520;
+        holdTime = 0;
+        renderCodeStrip();
+        flashSlot(idx);
+        if (navigator.vibrate) navigator.vibrate(18);
+      }
+    } else {
+      holdTime = 0;
+    }
+  }
+
+  function letterCount() {
+    return letters.filter((v) => v && v.length === 1).length;
+  }
+
+  function speedBonus() {
+    if (!lateN) return 0;
+    return Math.round((lateSum / lateN) * 20);
+  }
+
+  function computePoints(friendScore, grammyScore, caught) {
+    let pts = friendScore + grammyScore + speedBonus();
+    if (level === "hard") {
+      pts += letterCount() * LETTER_POINTS;
+      if (letterCount() === 5) pts += 100;
+      if (caught) pts += 50;
+    }
+    return pts;
+  }
+
+  function tick(now) {
+    if (!running) return;
+    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    const t = (now - startTime) / 1000;
+    const elapsed = playElapsed(now);
+    const progress = roundProgress(now);
+    scrollX += scrollSpeed(now) * dt * Math.min(window.devicePixelRatio || 1, 2) * 0.9;
+
+    const { w, h, rect } = resizeScope();
+    const pace = currentPaceX(now, w);
+    if (autoFollow) {
+      pointerDown = true;
+      const idx = level === "hard" ? activeCrossingIndex(elapsed) : -1;
+      const catchCross = (autoFollow === "crossing" || autoFollow === "hard") && idx >= 0 && letters[idx] == null;
+      pointerX = clientXForCanvasX(pace, rect, w);
+      if (catchCross) {
+        const fy = friendY(pace, t, w, h);
+        const gy = grammyY(pace, t, w, h);
+        const midY = (fy + gy) / 2;
+        pointerY = rect.top + (midY / Math.max(1, h)) * rect.height;
+      } else {
+        const followFn = (autoFollow === "grammy" || autoFollow === "hard" || autoFollow === "crossing")
+          ? grammyY
+          : friendY;
+        pointerY = lineYForClientX(followFn, pointerX, now);
+      }
+    }
+    let df = 999;
+    let dg = 999;
+    let sx = 0;
+    let sy = 0;
+    if (pointerDown) {
+      sx = ((pointerX - rect.left) / rect.width) * w;
+      sy = ((pointerY - rect.top) / rect.height) * h;
+      df = Math.abs(sy - friendY(sx, t, w, h));
+      dg = Math.abs(sy - grammyY(sx, t, w, h));
+    }
+    const counting = inCountdown(now);
+    const pClose = pointerDown && !counting ? paceCloseness(sx, pace, w, progress) : 0;
+    const rawF = pointerDown && !counting ? closenessFromDist(df, h, progress) : 0;
+    const rawG = pointerDown && !counting ? closenessFromDist(dg, h, progress) : 0;
+    cFriend = combine(rawF, pClose);
+    cGrammy = combine(rawG, pClose);
+
+    if (!counting) {
+      const friendDur = friendBuf ? friendBuf.duration : 4.4;
+      const grammyDur = grammyBuf ? grammyBuf.duration : 5.0;
+      if (elapsed >= FRIEND_AT && elapsed <= FRIEND_AT + friendDur) {
+        friendSum += cFriend;
+        friendN += 1;
+      }
+      if (elapsed >= whisperAt() && elapsed <= whisperAt() + grammyDur) {
+        grammySum += cGrammy;
+        grammyN += 1;
+        if (cGrammy >= PERFECT) perfectSeconds += dt;
+      }
+      if (progress >= 0.8) {
+        lateSum += Math.max(cFriend, cGrammy);
+        lateN += 1;
+      }
+      updateCrossings(now, elapsed, sx, sy, t, w, h, progress, pointerDown);
+    }
+
+    lastTs = now;
+    setGains(cFriend, cGrammy, elapsed);
+    updateMeter("friend", cFriend);
+    updateMeter("grammy", cGrammy);
+    drawScope(t, cFriend, cGrammy);
+
+    if (liveMessage) liveMessage.textContent = "";
+    if (countdownEl) {
+      countdownEl.hidden = true;
+      countdownEl.textContent = "";
+    }
+    if (counting) {
+      statusEl.textContent = "Get ready";
+      hintEl.classList.toggle("hidden", pointerDown);
+    } else {
+      const idx = level === "hard" ? activeCrossingIndex(elapsed) : -1;
+      if (idx >= 0 && letters[idx] == null && holdTime > 0) statusEl.textContent = "Hold the crossing";
+      else if (cFriend >= 0.55 && cGrammy >= 0.55) statusEl.textContent = "Both signals";
+      else if (cGrammy >= PERFECT && elapsed >= whisperAt()) statusEl.textContent = level === "hard" ? "Grammy's clue" : "A faint key";
+      else if (cFriend > 0.35 && elapsed >= FRIEND_AT) statusEl.textContent = level === "hard" ? "Friend's message" : "Grammy's message";
+      else if (pClose < 0.35 && pointerDown) statusEl.textContent = "Keep up with the bars";
+      else if (cFriend > 0.2 || cGrammy > 0.2) statusEl.textContent = "Tuning";
+      else if (elapsed >= FRIEND_AT) statusEl.textContent = "Losing the signal";
+      else statusEl.textContent = pointerDown ? "Hold the line" : "Follow the lit bars";
+      hintEl.classList.toggle("hidden", pointerDown);
+    }
+
+    if (now >= endAt && forcedElapsed == null) {
+      finish();
+      return;
+    }
+    raf = requestAnimationFrame(tick);
+  }
+
+  function finish() {
+    running = false;
+    cancelAnimationFrame(raf);
+    autoFollow = null;
+    fadeOutGameAudio(0.5);
+    if (countdownEl) {
+      countdownEl.hidden = true;
+      countdownEl.textContent = "";
+    }
+    if (liveMessage) liveMessage.textContent = "";
+    if (level === "hard") {
+      for (let i = 0; i < letters.length; i++) {
+        if (letters[i] == null) letters[i] = "";
+      }
+      renderCodeStrip();
+    }
+    const friendScore = Math.round((friendN ? friendSum / friendN : 0) * 100);
+    const grammyScore = Math.round((grammyN ? grammySum / grammyN : 0) * 100);
+    const caught = perfectSeconds >= CATCH_SECONDS;
+    lastFriend = friendScore;
+    lastGrammy = grammyScore;
+    lastCaught = caught;
+    lastLetters = letters.slice();
+    lastPoints = computePoints(friendScore, grammyScore, caught);
+    lastBadge = level === "hard" && letterCount() === 5 ? "Signal Hunter" : "";
+    if (window.DecipherQuest) {
+      const saved = DecipherQuest.onRoundEnd({
+        weekId: DecipherQuest.getCurrentWeek(),
+        level,
+        friendScore,
+        grammyScore,
+        points: lastPoints,
+        caught,
+        letters: letterCount(),
+        badge: lastBadge
+      });
+      if (saved && saved.state && saved.state.badges && saved.state.badges.length) {
+        if (!lastBadge) lastBadge = saved.state.badges[saved.state.badges.length - 1] || "";
+      }
+    }
+    showEnd(friendScore, grammyScore, caught);
+  }
+
+  function abortRound() {
+    if (!running) return;
+    running = false;
+    cancelAnimationFrame(raf);
+    autoFollow = null;
+    pointerDown = false;
+    try { fadeOutGameAudio(0.2); } catch (_) {}
+  }
+
+  function showEnd(friendScore, grammyScore, caught, opts) {
+    document.getElementById("end-friend").textContent = friendScore + "%";
+    document.getElementById("end-grammy").textContent = grammyScore + "%";
+    const endClue = document.getElementById("end-clue");
+    const hardBox = document.getElementById("end-hard");
+    const endCode = document.getElementById("end-code");
+    const endPoints = document.getElementById("end-points");
+    const endBadge = document.getElementById("end-badge");
+    const displayLetters = (opts && opts.letters) || lastLetters;
+    const nCaught = displayLetters.filter((v) => v && v.length === 1).length;
+    const points = (opts && opts.points != null) ? opts.points : lastPoints;
+    const badge = (opts && "badge" in opts) ? opts.badge : lastBadge;
+    const isHard = (opts && opts.level) ? opts.level === "hard" : level === "hard";
+
+    if (endClue) {
+      endClue.hidden = true;
+      endClue.textContent = "";
+    }
+    if (caught) {
+      document.getElementById("end-title").textContent =
+        isHard && nCaught === 5 ? "You caught the whisper — and the code" : "You caught the whisper";
+    } else if (isHard && nCaught === 5) {
+      document.getElementById("end-title").textContent = "You spelled the code";
+      endClue.hidden = true;
+      endClue.textContent = "";
+    } else if (isHard && nCaught > 0) {
+      document.getElementById("end-title").textContent = "You pulled letters from the static";
+      endClue.hidden = true;
+      endClue.textContent = "";
+    } else {
+      document.getElementById("end-title").textContent =
+        "The whisper stayed in the static. Follow the gold line and try again.";
+      endClue.hidden = true;
+      endClue.textContent = "";
+    }
+
+    if (isHard) {
+      hardBox.hidden = false;
+      endCode.textContent = displayLetters.map((v) => (v ? v : "_")).join(" ");
+    } else {
+      hardBox.hidden = true;
+    }
+    if (endPoints) {
+      endPoints.hidden = false;
+      endPoints.textContent = points + " points";
+    }
+    if (endBadge) {
+      if (badge) {
+        endBadge.hidden = false;
+        endBadge.textContent = badge;
+      } else {
+        endBadge.hidden = true;
+        endBadge.textContent = "";
+      }
+    }
+    const more = document.getElementById("end-badges");
+    if (more) {
+      const badges = (window.DecipherQuest && DecipherQuest.loadState().badges) || [];
+      if (badges.length) {
+        more.hidden = false;
+        more.textContent = badges.join(" · ");
+      } else {
+        more.hidden = true;
+        more.textContent = "";
+      }
+    }
+    const clueCount = document.getElementById("clue-count");
+    if (clueCount) {
+      const weekId = window.DecipherQuest ? DecipherQuest.getCurrentWeek() : 1;
+      clueCount.textContent = "Message " + weekId + " of 8";
+    }
+    toast.hidden = true;
+    show(end);
+  }
+
+  function applyLevelLabels() {
+    const hard = level === "hard";
+    const f = hard ? "Friend (sample)" : "The message";
+    const g = hard ? "Grammy's clue" : "The faint key";
+    const setTxt = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    setTxt("label-friend", f);
+    setTxt("label-grammy", g);
+    setTxt("end-label-friend", f);
+    setTxt("end-label-grammy", g);
+    const mf = document.getElementById("meter-friend");
+    const mg = document.getElementById("meter-grammy");
+    if (mf) mf.setAttribute("aria-label", f);
+    if (mg) mg.setAttribute("aria-label", g);
+  }
+
+  async function begin(nextLevel) {
+    if (nextLevel) level = nextLevel;
+    applyLevelLabels();
+    btnNormal.disabled = true;
+    btnHard.disabled = true;
+    try {
+      await ensureAudio();
+    } catch (err) {
+      btnNormal.disabled = false;
+      btnHard.disabled = false;
+      alert("This phone could not start the sound. Try another browser, and keep the silent switch off.");
+      return;
+    }
+    pointerDown = false;
+    autoFollow = null;
+    forcedElapsed = null;
+    show(play);
+    startGraph();
+    running = true;
+    statusEl.textContent = "Get ready";
+    if (liveMessage) liveMessage.textContent = "";
+    if (countdownEl) {
+      countdownEl.hidden = true;
+      countdownEl.textContent = "";
+    }
+    hintEl.classList.remove("hidden");
+    updateMeter("friend", 0);
+    updateMeter("grammy", 0);
+    renderCodeStrip();
+    drawScope(0, 0, 0);
+    raf = requestAnimationFrame(tick);
+    btnNormal.disabled = false;
+    btnHard.disabled = false;
+  }
+
+  function onPointer(e) {
+    if (!running) return;
+    if (e.pointerType === "mouse" && e.buttons === 0 && e.type !== "pointerdown") return;
+    if (e.type === "pointerdown") {
+      try { scope.setPointerCapture(e.pointerId); } catch (_) {}
+      pointerDown = true;
+      if (navigator.vibrate) navigator.vibrate(8);
+    }
+    pointerX = e.clientX;
+    pointerY = e.clientY;
+    e.preventDefault();
+  }
+
+  function onPointerUp(e) {
+    if (!running) return;
+    pointerDown = false;
+    e.preventDefault();
+  }
+
+  function onUnlockGesture() {
+    try { unlockAudioSync(); } catch (_) {}
+  }
+  function onStartNormal(e) {
+    try { unlockAudioSync(); } catch (_) {}
+    begin("normal");
+  }
+  function onStartHard(e) {
+    try { unlockAudioSync(); } catch (_) {}
+    begin("hard");
+  }
+  function onStartAgain(e) {
+    try { unlockAudioSync(); } catch (_) {}
+    begin(level);
+  }
+
+  function wireScope() {
+    if (!scope) return;
+    scope.addEventListener("pointerdown", onPointer, { passive: false });
+    scope.addEventListener("pointermove", onPointer, { passive: false });
+    scope.addEventListener("pointerup", onPointerUp, { passive: false });
+    scope.addEventListener("pointercancel", onPointerUp, { passive: false });
+    scope.addEventListener("contextmenu", (e) => e.preventDefault());
+  }
+
+  function wireButtons() {
+    ["pointerdown", "touchstart", "touchend", "click"].forEach((type) => {
+      const opts = type === "touchstart" || type === "touchend" ? { passive: true } : false;
+      if (btnNormal) btnNormal.addEventListener(type, type === "click" ? onStartNormal : onUnlockGesture, opts);
+      if (btnHard) btnHard.addEventListener(type, type === "click" ? onStartHard : onUnlockGesture, opts);
+      if (againBtn) againBtn.addEventListener(type, type === "click" ? onStartAgain : onUnlockGesture, opts);
+      if (btnSound) btnSound.addEventListener(type, type === "click" ? playBeep : onUnlockGesture, opts);
+    });
+    if (changeLevelBtn) changeLevelBtn.addEventListener("click", () => show(intro));
+    const backQuest = document.getElementById("back-quest");
+    const introBack = document.getElementById("intro-back");
+    const stubBack = document.getElementById("stub-back");
+    if (backQuest) backQuest.addEventListener("click", showHub);
+    if (introBack) introBack.addEventListener("click", showHub);
+    if (stubBack) stubBack.addEventListener("click", showHub);
+  }
+
+  function wireAudioLifecycle() {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") resumeAudio();
+    });
+    window.addEventListener("pageshow", resumeAudio);
+    window.addEventListener("focus", resumeAudio);
+    try {
+      const session = getAudioSession();
+      if (session && typeof session.addEventListener === "function") {
+        session.addEventListener("typechange", () => {
+          if (document.visibilityState === "visible") resumeAudio();
+        });
+      }
+    } catch (_) {}
+  }
+
+  try { wireButtons(); } catch (_) {}
+  try { wireScope(); } catch (_) {}
+  try { wireAudioLifecycle(); } catch (_) {}
+  try {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(startPreload);
+    else startPreload();
+  } catch (_) {}
+
+  shareBtn.addEventListener("click", async () => {
+    const url = location.origin + location.pathname;
+    const text = lastCaught
+      ? "I tuned in to Grammy and caught the whisper. Can you hear it?"
+      : "Tune in to Grammy's transmission.";
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: "Decipher the Message", text, url });
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.hidden = false;
+      toast.textContent = "Link copied";
+    } catch (_) {
+      toast.hidden = false;
+      toast.textContent = url;
+    }
+  });
+
+  (function animateStatic() {
+    const c = staticCanvas;
+    const ctx = c.getContext("2d");
+    let last = 0;
+    function resize() {
+      const w = Math.max(1, Math.floor(window.innerWidth / 2));
+      const h = Math.max(1, Math.floor(window.innerHeight / 2));
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+    }
+    function frame(now) {
+      if (now - last > 60) {
+        resize();
+        const { width, height } = c;
+        const img = ctx.createImageData(width, height);
+        const data = img.data;
+        for (let i = 0; i < data.length; i += 4) {
+          const v = Math.random() * 255;
+          data[i] = data[i + 1] = data[i + 2] = v;
+          data[i + 3] = 255;
+        }
+        ctx.putImageData(img, 0, 0);
+        last = now;
+      }
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  })();
+
+  window.__decipher = {
+    begin,
+    finish,
+    showEnd,
+    showIntro: () => show(intro),
+    showHub,
+    abortRound,
+    showStub,
+    openWeek,
+    speedBonus,
+    holdLine: (which) => {
+      autoFollow = which || "friend";
+      pointerDown = true;
+    },
+    releaseHold: () => {
+      autoFollow = null;
+      pointerDown = false;
+    },
+    getAudioState: () => ({
+      contextState: audioCtx ? audioCtx.state : "none",
+      unlocked: audioUnlocked,
+      sampleRate: audioCtx ? audioCtx.sampleRate : 0,
+      hasMaster: !!masterGain,
+      hasMediaDest: !!mediaDest,
+      mediaOutPaused: mediaOut ? mediaOut.paused : null,
+      mediaKickPaused: mediaKick ? mediaKick.paused : null,
+      lastAudioError,
+      friendBuf: friendBuf ? friendBuf.duration : 0,
+      grammyBuf: grammyBuf ? grammyBuf.duration : 0,
+      normalMsgBuf: normalMsgBuf ? normalMsgBuf.duration : 0,
+      normalKeyBuf: normalKeyBuf ? normalKeyBuf.duration : 0,
+      hardFriendBuf: hardFriendBuf ? hardFriendBuf.duration : 0,
+      hardGrammyBuf: hardGrammyBuf ? hardGrammyBuf.duration : 0,
+      level,
+      whisperAt: whisperAt(),
+      noiseGain: noiseGain ? noiseGain.gain.value : 0,
+      masterGain: masterGain ? masterGain.gain.value : 0,
+      endingAudio,
+    }),
+    getState: () => ({
+      running,
+      level,
+      cFriend,
+      cGrammy,
+      perfectSeconds,
+      lastFriend,
+      lastGrammy,
+      lastCaught,
+      lastPoints,
+      lastBadge,
+      letters: letters.slice(),
+      startTime,
+      playStart,
+      playDuration,
+      inCountdown: forcedElapsed == null && performance.now() < playStart,
+      elapsed: playElapsed(performance.now()),
+      audio: (window.__decipher && window.__decipher.getAudioState) ? window.__decipher.getAudioState() : null,
+    }),
+    friendYForClientX: (x) => lineYForClientX(friendY, x, performance.now()),
+    grammyYForClientX: (x) => lineYForClientX(grammyY, x, performance.now()),
+  };
+
+  function startPreview(kind) {
+    show(play);
+    startTime = performance.now();
+    playDuration = 9.2;
+    letters = [null, null, null, null, null];
+    holdTime = 0;
+    flashUntil = 0;
+    if (kind === "countdown") {
+      playStart = startTime + 3000;
+      forcedElapsed = null;
+      if (countdownEl) {
+        countdownEl.hidden = true;
+        countdownEl.textContent = "";
+      }
+      statusEl.textContent = "Get ready";
+      renderCodeStrip();
+    } else if (kind === "crossing") {
+      level = "hard";
+      letters = ["M", "I", "S", null, null];
+      forcedElapsed = 4.2;
+      playStart = startTime - forcedElapsed * 1000;
+      if (countdownEl) {
+        countdownEl.hidden = true;
+        countdownEl.textContent = "";
+      }
+      statusEl.textContent = "Hold the crossing";
+      renderCodeStrip();
+      const { w, h, rect } = resizeScope();
+      const pace = currentPaceX(performance.now(), w);
+      const fy = friendY(pace, forcedElapsed, w, h);
+      const gy = grammyY(pace, forcedElapsed, w, h);
+      flashX = pace;
+      flashY = (fy + gy) / 2;
+      flashLetter = "S";
+      flashUntil = performance.now() + 480;
+      pointerDown = true;
+      pointerX = clientXForCanvasX(pace, rect, w);
+      pointerY = rect.top + (flashY / Math.max(1, h)) * rect.height;
+      updateMeter("friend", 0.7);
+      updateMeter("grammy", 0.7);
+    } else {
+      forcedElapsed = 3.2;
+      playStart = startTime - forcedElapsed * 1000;
+      if (countdownEl) {
+        countdownEl.hidden = true;
+        countdownEl.textContent = "";
+      }
+      if (liveMessage) liveMessage.textContent = "";
+      statusEl.textContent = "Friend's message";
+      updateMeter("friend", 0.74);
+      updateMeter("grammy", 0.31);
+      const { w, rect } = resizeScope();
+      const pace = currentPaceX(performance.now(), w);
+      pointerDown = true;
+      pointerX = clientXForCanvasX(pace, rect, w);
+      pointerY = lineYForClientX(friendY, pointerX, performance.now());
+    }
+    renderCodeStrip();
+    const loop = (now) => {
+      const dt = 0.016;
+      scrollX += (kind === "countdown" ? SPEED_COUNTDOWN : 70) * dt * 1.2;
+      const t = (now - startTime) / 1000;
+      if (kind === "crossing") {
+        if (now > flashUntil - 200 && letters[2] == null) {
+          letters[2] = "S";
+          renderCodeStrip();
+          flashSlot(2);
+        }
+        drawScope(t, 0.7, 0.7);
+      } else if (kind === "countdown") {
+        if (countdownEl) {
+          countdownEl.hidden = true;
+          countdownEl.textContent = "";
+        }
+        drawScope(t, 0, 0);
+      } else {
+        drawScope(t, 0.74, 0.31);
+      }
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+
+  const params = new URLSearchParams(location.search);
+  const preview = params.get("preview");
+  const qLevel = params.get("level");
+  if (qLevel === "hard" || qLevel === "normal") level = qLevel;
+  if (preview === "end") {
+    level = "normal";
+    showEnd(74, 81, true, { level: "normal" });
+  }
+  if (preview === "endhard") {
+    level = "hard";
+    lastLetters = ["M", "I", "S", "T", "Y"];
+    lastPoints = 1000 + 50 + Math.round((88 + 91) / 4);
+    lastBadge = "Signal Hunter";
+    showEnd(88, 91, true, {
+      level: "hard",
+      letters: lastLetters,
+      points: lastPoints,
+      badge: lastBadge,
+    });
+  }
+  if (preview === "endmiss") {
+    level = "hard";
+    lastLetters = ["M", "", "S", "", "Y"];
+    lastPoints = 400 + Math.round((68 + 22) / 4);
+    lastBadge = "";
+    showEnd(68, 22, false, {
+      level: "hard",
+      letters: lastLetters,
+      points: lastPoints,
+      badge: "",
+    });
+  }
+  if (preview === "play" || preview === "countdown" || preview === "crossing") {
+    startPreview(preview);
+  }
+})();

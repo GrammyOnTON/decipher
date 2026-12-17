@@ -1,0 +1,78 @@
+/* Telegram Mini App + phone-first additions */
+html.in-telegram, html.in-telegram body {
+  min-height: var(--tg-viewport-stable-height, 100dvh);
+}
+html.in-telegram #app {
+  height: var(--tg-viewport-stable-height, 100dvh);
+  max-height: var(--tg-viewport-stable-height, 100dvh);
+  padding-top: calc(12px + var(--tg-content-safe-area-inset-top, 0px) + var(--tg-safe-area-inset-top, 0px));
+  padding-bottom: calc(12px + var(--tg-content-safe-area-inset-bottom, 0px) + var(--tg-safe-area-inset-bottom, 0px));
+}
+
+#tg-greeting {
+  margin: 0;
+  font-size: 15px;
+  color: var(--gold);
+}
+
+#scope, #scope-wrap {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+button, .week-item, .board-tab {
+  min-height: 48px;
+  touch-action: manipulation;
+}
+.nick-fields input, .key-box input, input[type="text"] {
+  min-height: 48px;
+  font-size: 17px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Telegram theme: use the button colour for primary buttons when inside Telegram */
+html.in-telegram button:not(.ghost):not(.hard):not(.board-tab):not(.week-item) {
+  background: var(--accent-btn, var(--cyan));
+  color: var(--accent-btn-text, #061018);
+}
+html.in-telegram .week-item, html.in-telegram .key-box, html.in-telegram .board-box, html.in-telegram .nick-row {
+  background-color: var(--tg-theme-secondary-bg-color, transparent);
+}
+
+/* Light Telegram theme: keep the game readable */
+body.tg-light { color: var(--text); }
+body.tg-light #static { opacity: 0.05; }
+
+/* Portrait phones: keep the scope tall enough to follow the lines */
+@media (orientation: portrait) and (max-width: 520px) {
+  #scope-wrap { flex: 1 1 auto; min-height: 240px; }
+  h1 { font-size: 26px; }
+}
+@media (orientation: landscape) and (max-height: 480px) {
+  #screen-play.screen.active { flex-direction: row; flex-wrap: wrap; }
+}
+
+/* Light Telegram theme: the game art is drawn for a dark screen, so keep the
+   play scope and dark panels dark, and darken the pale cyan/gold accents. */
+body.tg-light {
+  --cyan: #0b7fa3;
+  --gold: #9a6a00;
+  --line: rgba(11, 127, 163, 0.35);
+}
+body.tg-light #scope {
+  background:
+    linear-gradient(180deg, rgba(20, 30, 46, 0.92), rgba(6, 8, 13, 0.96)),
+    repeating-linear-gradient(180deg, transparent 0, transparent 3px, rgba(110, 231, 255, 0.03) 3px, rgba(110, 231, 255, 0.03) 4px);
+}
+body.tg-light #screen-play .eyebrow { color: #0b7fa3; }
+body.tg-light .meter { background: #c9d1da; }
+body.tg-light .legend,
+body.tg-light .week-item,
+body.tg-light .key-box,
+body.tg-light .board-box,
+body.tg-light .nick-row { color: var(--text); }
+body.tg-light .nick-fields input { background: #ffffff; color: #000000; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2); }
+body.tg-light button.ghost { color: var(--text); }

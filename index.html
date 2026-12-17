@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#06080d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Decipher the Message</title>
+  <link rel="icon" href="data:,">
+  <meta name="description" content="Tune in to Grammy's weekly transmissions. Points and badges only.">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="telegram.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <canvas id="static" aria-hidden="true"></canvas>
+  <audio id="media-out" class="sr-audio" playsinline webkit-playsinline></audio>
+  <audio id="media-kick" class="sr-audio" playsinline webkit-playsinline loop preload="auto" src="audio/silent.mp3"></audio>
+  <audio id="media-beep" class="sr-audio" playsinline webkit-playsinline preload="auto" src="audio/beep.mp3"></audio>
+  <main id="app">
+    <section id="screen-hub" class="screen active">
+      <div class="intro-top">
+        <p class="eyebrow">Decipher the Message</p>
+        <h1>The quest</h1>
+        <p id="tg-greeting" hidden></p>
+        <p class="lede">Grammy is calling from the mist, looking for a lost crew and their captain. Tune in to a locked message each week. Words stay in the static — never on the screen.</p>
+        <div class="nick-row">
+          <label for="nick-input">Nickname for the board</label>
+          <div class="nick-fields">
+            <input id="nick-input" type="text" maxlength="16" autocomplete="nickname" placeholder="3 to 16 letters" enterkeyhint="done">
+            <button id="btn-nick" type="button" class="ghost">Save</button>
+          </div>
+          <p id="nick-status" class="hint" hidden></p>
+        </div>
+        <p class="hint board-note">Points and badges only. No payouts, no prizes, no betting.</p>
+        <div id="badge-row" class="badge-row" hidden></div>
+      </div>
+      <div class="key-box">
+        <label for="key-input">If you heard a key, type it here</label>
+        <div class="nick-fields">
+          <input id="key-input" type="text" maxlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="The key from the static">
+          <button id="btn-key" type="button">Enter key</button>
+        </div>
+        <p id="key-status" class="hint" hidden></p>
+      </div>
+      <div class="week-list" id="week-list"></div>
+      <div class="board-box">
+        <div class="board-tabs" role="tablist">
+          <button type="button" class="board-tab on" id="tab-weekly" data-board="weekly">This week</button>
+          <button type="button" class="board-tab" id="tab-all" data-board="allTime">All time</button>
+        </div>
+        <p id="board-source" class="hint">Scores on this phone until a shared board is connected.</p>
+        <ol id="board-list" class="board-list"></ol>
+        <p id="board-empty" class="hint">Finish a round to appear on the board.</p>
+      </div>
+      <p class="grammy-line hub-line">That was Grammy, and this is $GRAMMY. Send the signal on.</p>
+    </section>
+
+    <section id="screen-intro" class="screen" hidden>
+      <div class="intro-top">
+        <p class="eyebrow">Decipher the Message</p>
+        <h1>Incoming transmission</h1>
+        <p class="lede">A transmission is coming through the static. Keep your finger on a glowing line to hear it. The bright bars lead the way — stay with them.</p>
+        <div class="intro-actions">
+          <button id="btn-sound" type="button" class="ghost">Tap for sound</button>
+          <p class="hint sound-hint">No sound? Check the silent switch.</p>
+          <p id="sound-status" class="hint" hidden></p>
+          <div class="level-row">
+            <button id="btn-normal" type="button">Normal</button>
+            <button id="btn-hard" type="button" class="hard">Hard</button>
+          </div>
+        </div>
+      </div>
+      <div class="intro-more">
+        <ul class="legend">
+          <li><span class="swatch cyan" aria-hidden="true"></span> The blue line is the main message.</li>
+          <li><span class="swatch gold" aria-hidden="true"></span> The gold line is a faint key hidden in the static.</li>
+        </ul>
+        <p class="hint">When the lines drift together, you can hear both. On Hard, hold a crossing to catch a letter.</p>
+        <div class="actions intro-back">
+          <button id="intro-back" type="button" class="ghost">Back to the quest</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="screen-stub" class="screen" hidden>
+      <p class="eyebrow" id="stub-eyebrow">Message 2 of 8</p>
+      <h1 id="stub-title">The message home</h1>
+      <p class="lede" id="stub-lede">This week's transmission is not recorded yet. The lock and the key are ready; Grammy's spoken line still needs to be written and recorded.</p>
+      <p class="hint" id="stub-hint"></p>
+      <div class="actions">
+        <button id="stub-back" type="button">Back to the quest</button>
+      </div>
+    </section>
+
+    <section id="screen-play" class="screen" hidden>
+      <div id="code-strip" hidden aria-label="Caught code">
+        <span class="code-slot" data-i="0"></span>
+        <span class="code-slot" data-i="1"></span>
+        <span class="code-slot" data-i="2"></span>
+        <span class="code-slot" data-i="3"></span>
+        <span class="code-slot" data-i="4"></span>
+      </div>
+      <div id="message-panel">
+        <p class="eyebrow" id="play-status">Get ready</p>
+        <p id="live-message" hidden></p>
+      </div>
+      <div id="scope-wrap">
+        <canvas id="scope" width="390" height="320" aria-label="Two signal lines. Hold your finger on a glowing line to hear it. Follow the lit bars."></canvas>
+        <p id="countdown" hidden aria-hidden="true"></p>
+        <p id="finger-hint">Hold a glowing line</p>
+      </div>
+      <div id="meter-wrap">
+        <div class="meter-row">
+          <div class="meter-label">
+            <span class="key cyan" id="label-friend">The message</span>
+            <span id="meter-friend-pct">0%</span>
+          </div>
+          <div class="meter" role="meter" aria-label="The message" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter-friend">
+            <div id="meter-friend-fill" class="meter-fill friend"></div>
+          </div>
+        </div>
+        <div class="meter-row">
+          <div class="meter-label">
+            <span class="key gold" id="label-grammy">The faint key</span>
+            <span id="meter-grammy-pct">0%</span>
+          </div>
+          <div class="meter" role="meter" aria-label="The faint key" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter-grammy">
+            <div id="meter-grammy-fill" class="meter-fill grammy"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="screen-end" class="screen" hidden>
+      <p class="eyebrow">Transmission ended</p>
+      <div class="end-scores">
+        <div>
+          <p class="end-label key cyan" id="end-label-friend">The message</p>
+          <p id="end-friend" class="end-score cyan">0%</p>
+        </div>
+        <div>
+          <p class="end-label key gold" id="end-label-grammy">The faint key</p>
+          <p id="end-grammy" class="end-score gold">0%</p>
+        </div>
+      </div>
+      <h2 id="end-title"></h2>
+      <blockquote id="end-clue" hidden></blockquote>
+      <div id="end-hard" hidden>
+        <p id="end-code" class="end-code"></p>
+      </div>
+      <p id="end-points" class="end-points" hidden></p>
+      <p id="end-badge" class="end-badge" hidden></p>
+      <p id="end-badges" class="hint" hidden></p>
+      <p class="clue-count" id="clue-count">Message 1 of 8</p>
+      <div class="key-box end-key">
+        <label for="end-key-input">If you heard a key, type it here</label>
+        <div class="nick-fields">
+          <input id="end-key-input" type="text" maxlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="The key from the static">
+          <button id="btn-end-key" type="button">Enter key</button>
+        </div>
+        <p id="end-key-status" class="hint" hidden></p>
+      </div>
+      <p class="grammy-line">That was Grammy, and this is $GRAMMY. Send the signal on.</p>
+      <div class="actions">
+        <button id="share" type="button">Share</button>
+        <button id="again" type="button" class="ghost">Play again</button>
+        <button id="change-level" type="button" class="ghost">Change level</button>
+        <button id="back-quest" type="button" class="ghost">Back to the quest</button>
+      </div>
+      <p id="share-toast" class="hint" hidden>Link copied</p>
+    </section>
+  </main>
+  <script src="source-config.js"></script>
+  <script src="quest.js"></script>
+  <script src="game.js"></script>
+  <script src="telegram.js"></script>
+</body>
+</html>
