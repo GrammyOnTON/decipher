@@ -250,9 +250,19 @@
       if (!week.nextHash) continue;
       const next = WEEKS[i + 1];
       if (!next) continue;
-      if (state.enteredKeys[next.id]) continue;
       const srcHash = (window.DecipherSource && DecipherSource.custom && DecipherSource.answerHash) || null;
       const match = await keyMatches(srcHash && week.id === 1 ? srcHash : week.nextHash, norm);
+      if (match && state.enteredKeys[next.id]) {
+        // Right key, but it was already entered earlier: say so instead of "That is not the key."
+        return {
+          ok: true,
+          already: true,
+          weekId: week.id,
+          nextId: next.id,
+          status: "already",
+          message: "Correct! You already cracked Message " + week.id + "."
+        };
+      }
       if (match) {
         state.enteredKeys[next.id] = { at: new Date().toISOString() };
         if (true) {
@@ -268,21 +278,21 @@
           return {
             ok: true,
             weekId: next.id,
+            crackedId: week.id,
             status: ready,
-            message: next.hasAudio
-              ? "The next message is open."
-              : "The key is right. This message is not recorded yet."
+            message: "Correct! Message " + week.id + " cracked." + (next.hasAudio ? " Message " + next.id + " is open." : "")
           };
         }
         return {
           ok: true,
           weekId: next.id,
+          crackedId: week.id,
           status: "keyed-wait",
-          message: "The key is right. That message opens on " + formatOpenDate(next.opens) + "."
+          message: "Correct! Message " + week.id + " cracked. Message " + next.id + " opens on " + formatOpenDate(next.opens) + "."
         };
       }
     }
-    return { ok: false, message: "That is not the key." };
+    return { ok: false, message: "Not quite, try again." };
   }
 
   function localBoard(when) {
@@ -455,14 +465,55 @@
       if (e.key === "Enter") { e.preventDefault(); saveNick(); }
     });
 
+    const haptic = (kind) => {
+      try {
+        const h = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback;
+        if (h && h.notificationOccurred) h.notificationOccurred(kind);
+      } catch (_) {}
+    };
+
+    const showKeyResult = (statusId, result) => {
+      const el = document.getElementById(statusId);
+      if (!el) return;
+      el.hidden = !result.message;
+      el.classList.remove("key-ok", "key-bad");
+      el.classList.add(result.ok ? "key-ok" : "key-bad");
+      el.style.color = "";
+      el.setAttribute("role", "status");
+      el.setAttribute("aria-live", "polite");
+      const title = document.createElement("strong");
+      title.className = "key-result-title";
+      title.textContent = result.message || "";
+      el.textContent = "";
+      el.appendChild(title);
+      if (result.ok && !result.already) {
+        const sub = document.createElement("span");
+        sub.className = "key-result-sub";
+        const nextId = result.weekId;
+        const next = nextId ? weekById(nextId) : null;
+        if (result.status === "stub") sub.textContent = "Message " + nextId + " is not recorded yet. Come back when Grammy posts it.";
+        else if (result.status === "keyed-wait" && next) sub.textContent = "Message " + nextId + " opens on " + formatOpenDate(next.opens) + ".";
+        else if (result.status === "open") sub.textContent = "Tap Back to the quest to play Message " + nextId + ".";
+        if (sub.textContent) el.appendChild(sub);
+      }
+      try { el.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (_) {}
+    };
+
     const submitKey = async (inputId, statusId) => {
       const input = document.getElementById(inputId);
       const result = await tryKey(input ? input.value : "");
-      setStatus(statusId, result.message, result.ok);
-      if (result.ok && input) input.value = "";
+      showKeyResult(statusId, result);
+      haptic(result.ok ? "success" : "error");
+      if (input) input.blur();
       render();
       return result;
     };
+    // Retyping replaces the previous entry instead of adding to it.
+    ["key-input", "end-key-input"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("focus", () => { try { el.select(); } catch (_) {} });
+    });
+
     const keyBtn = document.getElementById("btn-key");
     const keyInput = document.getElementById("key-input");
     if (keyBtn) keyBtn.addEventListener("click", () => submitKey("key-input", "key-status"));

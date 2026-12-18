@@ -830,3 +830,38 @@ blockquote {
 #screen-stub h1 {
   margin-top: 0;
 }
+
+/* Key result feedback: make right / wrong answers obvious */
+.key-box .hint.key-ok,
+.key-box .hint.key-bad {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  text-align: center;
+  line-height: 1.35;
+}
+.key-box .hint.key-ok {
+  background: rgba(52, 211, 153, 0.16);
+  border: 2px solid #34d399;
+  color: #d1fae5 !important;
+}
+.key-box .hint.key-bad {
+  background: rgba(248, 113, 113, 0.14);
+  border: 2px solid #f87171;
+  color: #fecaca !important;
+}
+.key-result-title {
+  display: block;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+.key-result-sub {
+  display: block;
+  margin-top: 6px;
+  font-size: 15px;
+  font-weight: 500;
+  opacity: 0.95;
+}
+body.tg-light .key-box .hint.key-ok { color: #065f46 !important; background: rgba(16, 185, 129, 0.14); }
+body.tg-light .key-box .hint.key-bad { color: #991b1b !important; background: rgba(239, 68, 68, 0.10); }
