@@ -1,0 +1,6 @@
+{
+  "date": "placeholder",
+  "sender": "Grammy, aboard the Long Shot",
+  "message": "audio/daily-placeholder.mp3",
+  "voice": "Grammy's voice from the live game: edge-tts en-GB-RyanNeural, rate -28%, pitch -15Hz, radio filter highpass 100 Hz (1 pole), lowpass 2500 Hz (1 pole), presence +10 dB at 2200 Hz (Q width 0.8), levelled to -21.5 LUFS like audio/grammy-message.mp3"
+}

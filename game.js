@@ -6,9 +6,12 @@
   const GRAMMY_URL = SRC.hardKey || "audio/grammy-clue.mp3";
   const NORMAL_MSG_URL = SRC.normalMessage || "audio/grammy-message.mp3";
   const NORMAL_KEY_URL = SRC.normalKey || "audio/grammy-key.mp3";
+  const DAILY = !!SRC.daily;   // daily round: only today's message, in the main voice slot
+  // Live Message 1 round length (message + beat + key + tail), so the daily line keeps the live speed and thickness.
+  const LIVE_MSG1_SECS = 1.2 + 28.316735 + 1.0 + 3.343673 + 0.7;
   const CLUE = "Not the sea. Higher.";
   const FRIEND_TEXT = "Hey, it's me. Call me when you hear this.";
-  const COUNTDOWN_SECS = 3;
+  const COUNTDOWN_SECS = 0;   // v5: static starts as soon as the icon play button is tapped
   const FRIEND_AT = 1.2;
   const HARD_WHISPER_AT = 3.6;
   const NORMAL_KEY_BEAT = 1.0;
@@ -146,6 +149,7 @@
   let playStart = 0;
   let endAt = 0;
   let playDuration = 9.2;
+  let paceDuration = 9.2;   // length used for line speed, thickness and pace; live: same as playDuration
   let pointerDown = false;
   let pointerX = 0;
   let pointerY = 0;
@@ -200,6 +204,20 @@
   const stub = document.getElementById("screen-stub");
   let fadeTimer = 0;
   let endingAudio = false;
+
+  // v5 voice gate: the message only plays and advances while the finger is tracing the line.
+  let voiceSrc = null;
+  let voiceOffset = 0;
+  let voiceStartedAt = 0;
+  let voiceRunning = false;
+  let tracing = false;
+  let lastMoveAt = 0;
+  let lastMoveX = 0;
+  let lastMoveY = 0;
+  let traceDone = false;
+  const STOP_MS = 140;
+  const MOVE_EPS = 1.6;
+  const HIT_CSS = 62;   // invisible touch radius around the thin line, in CSS px
 
   function show(screen) {
     for (const el of [hub, intro, play, end, stub]) {
@@ -266,9 +284,12 @@
   }
 
   function roundProgress(now) {
-    const elapsed = playElapsed(now);
     if (inCountdown(now)) return 0;
-    return Math.min(1, elapsed / Math.max(0.01, playDuration));
+    // v5: the voice only advances while the finger traces, so line speed and thickness
+    // follow how much of the message has been heard, not the wall clock.
+    if (DAILY && friendBuf) return Math.min(1, voicePos() / Math.max(0.01, friendBuf.duration));
+    const elapsed = playElapsed(now);
+    return Math.min(1, elapsed / Math.max(0.01, paceDuration));
   }
 
   function thicknessMul(progress) {
@@ -284,7 +305,7 @@
   }
 
   function paceXFor(elapsed, w) {
-    const p = Math.min(1, Math.max(0, elapsed / Math.max(0.01, playDuration)));
+    const p = Math.min(1, Math.max(0, elapsed / Math.max(0.01, paceDuration)));
     const eased = p * p * (0.3 + 0.7 * p);
     return w * (0.16 + 0.70 * eased);
   }
@@ -335,11 +356,21 @@
     return sepMax * Math.abs(Math.sin(Math.PI * (elapsed - first) / gapT));
   }
 
+  // v5: draw the original line, bars and glow bigger, in proportion, so they fill the phone.
+  // Same shape, colours and texture as the original; only the size changes.
+  const LOOK_BOOST = 1.7;
+  function lookScale(w, h) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssW = w / dpr, cssH = h / dpr;
+    return Math.max(1, Math.min(cssW / 354, cssH / 683) * LOOK_BOOST);
+  }
+
   function friendY(x, t, w, h) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const e = cfg().erratic;
+    const S = lookScale(w, h);
     if (!twoLine()) {
-      return h * 0.5 + dpr * lineShape(x + scrollX, t, e, 0);
+      return h * 0.5 + dpr * S * lineShape((x + scrollX) / S, t, e, 0);
     }
     const elapsed = playElapsed(performance.now());
     return h * 0.5 + dpr * lineShape(x + scrollX, t, e, 0) - halfGap(elapsed, h);
@@ -585,13 +616,13 @@
     return { src, gain };
   }
 
-  function playBuffer(ctx, buffer, when) {
+  function playBuffer(ctx, buffer, when, skip) {
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     const gain = ctx.createGain();
     gain.gain.value = 0;
     src.connect(gain);
-    src.start(when);
+    if (!skip) src.start(when);
     return { src, gain };
   }
 
@@ -688,11 +719,17 @@
     noiseGain = noise.gain;
     nodes.push(noise.src, noise.gain);
 
-    const friend = playBuffer(ctx, friendBuf, playAt + friendStart);
+    const friend = playBuffer(ctx, friendBuf, playAt + friendStart, DAILY);
     friendGain = friend.gain;
     nodes.push(friend.src, friend.gain);
+    voiceSrc = null;
+    voiceOffset = 0;
+    voiceRunning = false;
+    tracing = false;
+    traceDone = false;
+    lastMoveAt = 0;
 
-    const grammy = playBuffer(ctx, grammyBuf, playAt + grammyStart);
+    const grammy = playBuffer(ctx, grammyBuf, playAt + grammyStart, DAILY);
     grammyGain = grammy.gain;
     nodes.push(grammy.src, grammy.gain);
 
@@ -745,9 +782,11 @@
     scrollX = 0;
     const friendEnd = friendStart + friendBuf.duration;
     const grammyEnd = grammyStart + grammyBuf.duration;
-    const audioEnd = Math.max(friendEnd, grammyEnd) + 0.7;
+    let audioEnd = Math.max(friendEnd, grammyEnd) + 0.7;
     const hardEnd = 0;
+    audioEnd = (DAILY ? friendEnd : Math.max(friendEnd, grammyEnd)) + 0.7;
     playDuration = Math.max(audioEnd, hardEnd);
+    paceDuration = DAILY ? LIVE_MSG1_SECS : playDuration;
     endAt = playStart + playDuration * 1000;
     friendSum = friendN = grammySum = grammyN = 0;
     lateSum = lateN = 0;
@@ -770,6 +809,37 @@
     return voiceLine === "gold" ? cg : cf;
   }
 
+  function voicePos() {
+    let pos = voiceOffset;
+    if (voiceRunning && audioCtx) pos += Math.max(0, audioCtx.currentTime - voiceStartedAt);
+    const dur = friendBuf ? friendBuf.duration : 0;
+    return Math.min(dur, pos);
+  }
+
+  function voiceStart() {
+    if (!DAILY || voiceRunning || !audioCtx || !friendBuf || !friendGain) return;
+    if (voiceOffset >= friendBuf.duration - 0.02) return;
+    const src = audioCtx.createBufferSource();
+    src.buffer = friendBuf;
+    src.connect(friendGain);
+    src.start(0, voiceOffset);
+    voiceSrc = src;
+    voiceStartedAt = audioCtx.currentTime;
+    voiceRunning = true;
+    nodes.push(src);
+  }
+
+  function voiceStop() {
+    if (!voiceRunning) return;
+    voiceOffset = voicePos();
+    voiceRunning = false;
+    if (voiceSrc) {
+      try { voiceSrc.stop(); } catch (_) {}
+      try { voiceSrc.disconnect(); } catch (_) {}
+      voiceSrc = null;
+    }
+  }
+
   function setGains(cf, cg, elapsed) {
     if (endingAudio) return;
     const now = audioCtx ? audioCtx.currentTime : 0;
@@ -777,6 +847,23 @@
       if (!node) return;
       node.gain.setTargetAtTime(value, now, 0.07);
     };
+    if (DAILY) {
+      // Pure static unless the finger is tracing. No distance fade.
+      if (tracing) {
+        voiceStart();
+        if (friendGain) friendGain.gain.setTargetAtTime(MSG_PEAK, now, 0.015);
+        if (noiseGain) noiseGain.gain.setTargetAtTime(0.035, now, 0.03);
+      } else {
+        if (friendGain) {
+          friendGain.gain.cancelScheduledValues(now);
+          friendGain.gain.setValueAtTime(0, now);
+        }
+        voiceStop();
+        if (noiseGain) noiseGain.gain.setTargetAtTime(0.495, now, 0.025);
+      }
+      if (grammyGain) grammyGain.gain.setValueAtTime(0, now);
+      return;
+    }
     const inFriend = elapsed >= FRIEND_AT;
     const inGrammy = elapsed >= whisperAt();
     const c = Math.max(0, voiceCloseness(cf, cg));
@@ -912,8 +999,9 @@
     const pad = w * 0.028;
     const inner = w - pad * 2;
     const slot = inner / BAR_N;
-    const barW = Math.max(2.4, slot * 0.40);
-    const maxHalf = h * 0.14;
+    const S = lookScale(w, h);
+    const barW = Math.max(2.4, slot * 0.40) * Math.min(S, 1.25);
+    const maxHalf = h * 0.14 * S;
     const minH = barW * 1.15;
     for (let i = 0; i < BAR_N; i++) {
       const cx = pad + (i + 0.5) * slot;
@@ -952,10 +1040,11 @@
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     ctx.strokeStyle = glowColor;
-    ctx.lineWidth = (8 + close * 14) * mul;
+    const S = lookScale(w, h);
+    ctx.lineWidth = (8 + close * 14) * mul * S;
     ctx.stroke();
     ctx.strokeStyle = color;
-    ctx.lineWidth = (2.4 + close * 1.6) * mul;
+    ctx.lineWidth = (2.4 + close * 1.6) * mul * S;
     ctx.stroke();
   }
 
@@ -1172,7 +1261,10 @@
     const t = (now - startTime) / 1000;
     const elapsed = playElapsed(now);
     const progress = roundProgress(now);
-    scrollX += scrollSpeed(now) * dt * Math.min(window.devicePixelRatio || 1, 2) * 0.9;
+    {
+      const sz = resizeScope();
+      scrollX += scrollSpeed(now) * dt * Math.min(window.devicePixelRatio || 1, 2) * 0.9 * lookScale(sz.w, sz.h);
+    }
 
     const { w, h, rect } = resizeScope();
     const pace = currentPaceX(now, w);
@@ -1205,6 +1297,11 @@
       dg = Math.abs(sy - grammyY(sx, t, w, h));
     }
     const counting = inCountdown(now);
+    const dprNow = Math.min(window.devicePixelRatio || 1, 2);
+    const hit = HIT_CSS * dprNow;
+    const moving = pointerDown && (now - lastMoveAt) <= STOP_MS;
+    const onLine = pointerDown && df <= hit;
+    tracing = DAILY && !counting && onLine && moving && !traceDone;
     const pClose = pointerDown && !counting ? paceCloseness(sx, pace, w, progress) : 0;
     const rawF = pointerDown && !counting ? closenessFromDist(df, h, progress) : 0;
     const rawG = pointerDown && !counting ? closenessFromDist(dg, h, progress) : 0;
@@ -1229,6 +1326,7 @@
       if (elapsed >= FRIEND_AT && elapsed <= FRIEND_AT + friendDur) {
         friendSum += vClose;
         friendN += 1;
+        if (DAILY && vClose >= PERFECT) perfectSeconds += dt;
       }
       if (elapsed >= whisperAt() && elapsed <= whisperAt() + grammyDur) {
         grammySum += vClose;
@@ -1253,7 +1351,13 @@
       countdownEl.hidden = true;
       countdownEl.textContent = "";
     }
-    if (counting) {
+    if (DAILY && !counting) {
+      if (tracing) statusEl.textContent = "Grammy's voice";
+      else if (!pointerDown) statusEl.textContent = "Follow the lit bars";
+      else if (!onLine) statusEl.textContent = "Off the line: only static";
+      else statusEl.textContent = "Keep moving along the line";
+      hintEl.classList.toggle("hidden", pointerDown);
+    } else if (counting) {
       statusEl.textContent = "Get ready";
       hintEl.classList.toggle("hidden", pointerDown);
     } else {
@@ -1261,7 +1365,7 @@
       const keyPlaying = elapsed >= whisperAt() && elapsed <= whisperAt() + keyDur + 0.3;
       const switching = switchShownUntil && now <= switchShownUntil;
       if (switching) statusEl.textContent = "Switch! The voice moved to the " + voiceLine + " line";
-      else if (keyPlaying) statusEl.textContent = "A faint key";
+      else if (keyPlaying) statusEl.textContent = DAILY ? "Grammy's voice" : "A faint key";
       else if (vClose > 0.35 && elapsed >= FRIEND_AT) statusEl.textContent = "Grammy's message";
       else if (pClose < 0.35 && pointerDown) statusEl.textContent = "Keep up with the bars";
       else if (vClose > 0.2) statusEl.textContent = "Tuning";
@@ -1270,7 +1374,13 @@
       hintEl.classList.toggle("hidden", pointerDown);
     }
 
-    if (now >= endAt && forcedElapsed == null) {
+    if (DAILY && friendBuf && voicePos() >= friendBuf.duration - 0.03) traceDone = true;
+    if (DAILY) {
+      if (traceDone && forcedElapsed == null) {
+        finish();
+        return;
+      }
+    } else if (now >= endAt && forcedElapsed == null) {
       finish();
       return;
     }
@@ -1290,7 +1400,7 @@
     hideSwitchPrompt();
     const friendScore = Math.round((friendN ? friendSum / friendN : 0) * 100);
     const grammyScore = Math.round((grammyN ? grammySum / grammyN : 0) * 100);
-    const caught = perfectSeconds >= CATCH_SECONDS;
+    const caught = DAILY ? traceDone : perfectSeconds >= CATCH_SECONDS;
     lastFriend = friendScore;
     lastGrammy = grammyScore;
     lastCaught = caught;
@@ -1369,8 +1479,8 @@
       hardBox.hidden = true;
     }
     if (endPoints) {
-      endPoints.hidden = false;
-      endPoints.textContent = points + " points";
+      endPoints.hidden = true;
+      endPoints.textContent = "";
     }
     if (endBadge) {
       if (badge) {
@@ -1394,8 +1504,7 @@
     }
     const clueCount = document.getElementById("clue-count");
     if (clueCount) {
-      const weekId = window.DecipherQuest ? DecipherQuest.getCurrentWeek() : 1;
-      clueCount.textContent = "Message " + weekId + " of 8";
+      clueCount.textContent = "Daily transmission";
     }
     toast.hidden = true;
     show(end);
@@ -1403,8 +1512,8 @@
 
   function applyLevelLabels() {
     const hard = level === "hard";
-    const f = hard ? "Friend (sample)" : "The message";
-    const g = hard ? "Grammy's clue" : "The faint key";
+    const f = DAILY ? "Grammy's voice" : (hard ? "Friend (sample)" : "The message");
+    const g = DAILY ? "Today's transmission" : (hard ? "Grammy's clue" : "The faint key");
     const setTxt = (id, text) => {
       const el = document.getElementById(id);
       if (el) el.textContent = text;
@@ -1417,6 +1526,14 @@
     const mg = document.getElementById("meter-grammy");
     if (mf) mf.setAttribute("aria-label", f);
     if (mg) mg.setAttribute("aria-label", g);
+  }
+  // Daily round plays one message: hide the second meter and score but keep their space,
+  // so the play area is exactly the live size.
+  if (DAILY) {
+    const row = document.getElementById("meter-row-grammy");
+    const col = document.getElementById("end-col-grammy");
+    if (row) row.style.visibility = "hidden";
+    if (col) col.style.visibility = "hidden";
   }
 
   async function begin() {
@@ -1463,7 +1580,17 @@
     if (e.type === "pointerdown") {
       try { scope.setPointerCapture(e.pointerId); } catch (_) {}
       pointerDown = true;
+      lastMoveX = e.clientX;
+      lastMoveY = e.clientY;
+      lastMoveAt = 0;
       if (navigator.vibrate) navigator.vibrate(8);
+    } else if (pointerDown) {
+      const md = Math.hypot(e.clientX - lastMoveX, e.clientY - lastMoveY);
+      if (md >= MOVE_EPS) {
+        lastMoveAt = performance.now();
+        lastMoveX = e.clientX;
+        lastMoveY = e.clientY;
+      }
     }
     pointerX = e.clientX;
     pointerY = e.clientY;
@@ -1507,8 +1634,8 @@
     const backQuest = document.getElementById("back-quest");
     const introBack = document.getElementById("intro-back");
     const stubBack = document.getElementById("stub-back");
-    if (backQuest) backQuest.addEventListener("click", showHub);
-    if (introBack) introBack.addEventListener("click", showHub);
+    if (backQuest) backQuest.addEventListener("click", () => show(intro));
+    if (introBack) introBack.addEventListener("click", () => show(intro));
     if (stubBack) stubBack.addEventListener("click", showHub);
   }
 
@@ -1591,6 +1718,15 @@
   })();
 
   window.__decipher = {
+    state: () => ({
+      tracing, pointerDown, voiceRunning,
+      voicePos: voicePos(),
+      voiceGain: friendGain ? friendGain.gain.value : null,
+      noiseGain: noiseGain ? noiseGain.gain.value : null,
+      status: statusEl ? statusEl.textContent : "",
+      running,
+    }),
+    lineAtClientX: (x) => lineYForClientX(friendY, x, performance.now()),
     begin,
     finish,
     showEnd,
