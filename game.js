@@ -1536,7 +1536,18 @@
     if (col) col.style.visibility = "hidden";
   }
 
+  let starting = false;   // fix-play-arrow: one start per tap, even if several tap events arrive
   async function begin() {
+    if (starting) return;
+    starting = true;
+    try {
+      await beginRound();
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function beginRound() {
     level = "normal";
     msgId = currentMsgId();
     applyLevelLabels();
@@ -1606,13 +1617,39 @@
   function onUnlockGesture() {
     try { unlockAudioSync(); } catch (_) {}
   }
-  function onStartPlay(e) {
+  // fix-play-arrow: on iPhone (Safari / Telegram's WKWebView) a tap sometimes delivers
+  // pointerdown, touchstart, pointerup and touchend but no click, so a button that only
+  // starts on "click" does nothing. Start on the release of the tap as well, and let
+  // startOnce() drop the duplicate when the click does arrive.
+  const tapStarts = new WeakMap();
+  const TAP_SLOP = 14;   // px the finger may drift and still count as a tap
+  function startOnce() {
     try { unlockAudioSync(); } catch (_) {}
+    if (starting) return;
+    if (running && play && !play.hidden) return;   // a late click after the round began
     begin();
   }
-  function onStartAgain(e) {
+  function onTapDown(e) {
     try { unlockAudioSync(); } catch (_) {}
-    begin();
+    tapStarts.set(e.currentTarget, { x: e.clientX, y: e.clientY, id: e.pointerId });
+  }
+  function onTapUp(e) {
+    try { unlockAudioSync(); } catch (_) {}
+    const t = tapStarts.get(e.currentTarget);
+    tapStarts.delete(e.currentTarget);
+    if (!t) return;
+    if (e.pointerType === "mouse") return;   // mouse and keyboard keep using click
+    if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_SLOP) return;
+    startOnce();
+  }
+  function onTapCancel(e) {
+    tapStarts.delete(e.currentTarget);
+  }
+  function onStartPlay(e) {
+    startOnce();
+  }
+  function onStartAgain(e) {
+    startOnce();
   }
 
   function wireScope() {
@@ -1630,6 +1667,12 @@
       if (btnPlay) btnPlay.addEventListener(type, type === "click" ? onStartPlay : onUnlockGesture, opts);
       if (againBtn) againBtn.addEventListener(type, type === "click" ? onStartAgain : onUnlockGesture, opts);
       if (btnSound) btnSound.addEventListener(type, type === "click" ? playBeep : onUnlockGesture, opts);
+    });
+    [btnPlay, againBtn].forEach((btn) => {
+      if (!btn || !window.PointerEvent) return;
+      btn.addEventListener("pointerdown", onTapDown);
+      btn.addEventListener("pointerup", onTapUp);
+      btn.addEventListener("pointercancel", onTapCancel);
     });
     const backQuest = document.getElementById("back-quest");
     const introBack = document.getElementById("intro-back");
