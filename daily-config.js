@@ -8,7 +8,7 @@
   "use strict";
   try {
     var x = new XMLHttpRequest();
-    x.open("GET", "daily.json", false);
+    x.open("GET", "daily.json?t=" + Date.now(), false);  // cache-buster: always fetch the newest day
     x.send(null);
     if (x.status === 200 || x.status === 0) {
       var cfg = JSON.parse(x.responseText);
