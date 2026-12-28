@@ -304,14 +304,36 @@
     return c.speedStart + (c.speedEnd - c.speedStart) * eased;
   }
 
-  function paceXFor(elapsed, w) {
-    const p = Math.min(1, Math.max(0, elapsed / Math.max(0.01, paceDuration)));
+  function paceXFromProgress(p, w) {
+    p = Math.min(1, Math.max(0, p));
     const eased = p * p * (0.3 + 0.7 * p);
     return w * (0.16 + 0.70 * eased);
   }
 
+  function paceXFor(elapsed, w) {
+    return paceXFromProgress(elapsed / Math.max(0.01, paceDuration), w);
+  }
+
+  // Speed match (28 Dec 2026): in the daily round the lit bars cross the screen in step with
+  // today's message, so they reach the end of their path exactly when the message ends.
+  // The voice only advances while the finger traces, so the bars follow the voice position.
+  // Very short clips are capped (bars take at least DAILY_PACE_MIN_SECS), very long clips keep a
+  // minimum speed (bars finish within DAILY_PACE_MAX_SECS). Unknown length: old timing.
+  const DAILY_PACE_MIN_SECS = 3;
+  const DAILY_PACE_MAX_SECS = 45;
+  function dailyPaceProgress() {
+    const dur = friendBuf ? friendBuf.duration : NaN;
+    if (!isFinite(dur) || dur <= 0) return null;
+    const span = Math.min(DAILY_PACE_MAX_SECS, Math.max(DAILY_PACE_MIN_SECS, dur));
+    return voicePos() / span;
+  }
+
   function currentPaceX(now, w) {
     if (inCountdown(now)) return w * 0.16;
+    if (DAILY && forcedElapsed == null) {
+      const p = dailyPaceProgress();
+      if (p != null) return paceXFromProgress(p, w);
+    }
     return paceXFor(playElapsed(now), w);
   }
 
