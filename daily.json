@@ -1,6 +1,6 @@
 {
-  "date": "2026-12-29",
-  "sender": "Elder Ashra, Mist Keeper",
-  "message": "audio/daily-2026-12-29.mp3",
-  "voice": "Elder Ashra, Mist Keeper: edge-tts en-GB-HollieNeural, rate -20%, pitch -12Hz, radio filter, levelled to -21.5 LUFS"
+  "date": "2026-12-30",
+  "sender": "Captain Sola",
+  "message": "audio/daily-2026-12-30.mp3",
+  "voice": "Captain Sola: edge-tts en-GB-SoniaNeural, rate -5%, pitch +0Hz, radio filter, levelled to -21.5 LUFS"
 }
