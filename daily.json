@@ -1,6 +1,6 @@
 {
-  "date": "2026-12-30",
-  "sender": "Captain Sola",
-  "message": "audio/daily-2026-12-30.mp3",
-  "voice": "Captain Sola: edge-tts en-GB-SoniaNeural, rate -5%, pitch +0Hz, radio filter, levelled to -21.5 LUFS"
+  "date": "2027-01-01",
+  "sender": "Grammy, aboard the Long Shot",
+  "message": "audio/daily-2027-01-01.mp3",
+  "voice": "Grammy, aboard the Long Shot: edge-tts en-GB-RyanNeural, rate -28%, pitch -15Hz, radio filter, levelled to -21.5 LUFS"
 }
